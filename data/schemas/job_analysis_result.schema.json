@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JobAnalysisResult",
+  "type": "object",
+  "required": ["job_id", "required_skills", "eligibility_decision"],
+  "properties": {
+    "job_id": { "type": "string" },
+    "required_skills": { "type": "array", "items": { "type": "string" } },
+    "preferred_skills": { "type": "array", "items": { "type": "string" } },
+    "education_requirements": { "type": "string" },
+    "graduation_year_requirement": { "type": "string" },
+    "min_cgpa": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+    "location_restrictions": { "type": "string" },
+    "duration": { "type": "string" },
+    "stipend": { "type": "string" },
+    "responsibilities": { "type": "array", "items": { "type": "string" } },
+    "eligibility_decision": {
+      "type": "string",
+      "enum": ["ELIGIBLE", "PARTIAL_UNCERTAIN", "INELIGIBLE"]
+    },
+    "evidence": { "type": "array", "items": { "type": "string" } },
+    "uncertainties": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": false
+}

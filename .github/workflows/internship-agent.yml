@@ -1,0 +1,144 @@
+name: Internship Agent (Scheduled Run)
+
+# Scheduled Monday/Wednesday/Friday at 02:00 UTC (07:30 Asia/Kolkata).
+# GitHub Actions scheduled runs may start a few minutes late during peak load;
+# this workflow does not promise exact-minute execution.
+on:
+  schedule:
+    - cron: "0 2 * * 1,3,5"
+  workflow_dispatch:
+
+# Least privilege: write access is required only so the agent can commit
+# state/job_history.json through the GitHub Contents API. No other scopes.
+permissions:
+  contents: write
+
+# Serialize all runs (scheduled and manual) so two agents never mutate durable
+# history or deliver reports at the same time. In-progress runs are never cancelled.
+concurrency:
+  group: ai-internship-agent
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_INPUT: "1"
+  APP_ENV: "production"
+  MOCK_MODE: "false"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  JOB_HISTORY_BACKEND: "github"
+  GITHUB_HISTORY_PATH: "state/job_history.json"
+
+jobs:
+  run-agent:
+    name: Run internship hunting agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out private repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: |
+          python -m pip install --disable-pip-version-check --no-input -r requirements.txt
+
+      - name: Validate deployment secrets and variables
+        timeout-minutes: 5
+        env:
+          DELIVERY_ENABLED: ${{ vars.DELIVERY_ENABLED }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
+          GOOGLE_OAUTH_TOKEN_JSON: ${{ secrets.GOOGLE_OAUTH_TOKEN_JSON }}
+          GMAIL_RECIPIENT_EMAIL: ${{ secrets.GMAIL_RECIPIENT_EMAIL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python -m app.deployment.preflight
+
+      - name: Validate application configuration
+        timeout-minutes: 5
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
+          DELIVERY_ENABLED: ${{ vars.DELIVERY_ENABLED }}
+          GOOGLE_DRIVE_ROOT_FOLDER: ${{ vars.GOOGLE_DRIVE_ROOT_FOLDER }}
+          GMAIL_MAX_RETRIES: ${{ vars.GMAIL_MAX_RETRIES }}
+          GITHUB_HISTORY_BRANCH: ${{ vars.GITHUB_HISTORY_BRANCH }}
+          JOBS_PER_REPORT: ${{ vars.JOBS_PER_REPORT }}
+        run: python -m app.main --validate-config
+
+      - name: Verify GitHub job history access
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_HISTORY_BRANCH: ${{ vars.GITHUB_HISTORY_BRANCH }}
+        run: python -m app.main --show-job-history
+
+      - name: Run internship agent
+        id: run_agent
+        timeout-minutes: 15
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
+          GOOGLE_OAUTH_TOKEN_JSON: ${{ secrets.GOOGLE_OAUTH_TOKEN_JSON }}
+          GMAIL_RECIPIENT_EMAIL: ${{ secrets.GMAIL_RECIPIENT_EMAIL }}
+          DELIVERY_ENABLED: ${{ vars.DELIVERY_ENABLED }}
+          GOOGLE_DRIVE_ROOT_FOLDER: ${{ vars.GOOGLE_DRIVE_ROOT_FOLDER }}
+          GMAIL_MAX_RETRIES: ${{ vars.GMAIL_MAX_RETRIES }}
+          JOBS_PER_REPORT: ${{ vars.JOBS_PER_REPORT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_HISTORY_BRANCH: ${{ vars.GITHUB_HISTORY_BRANCH }}
+        run: |
+          set +e
+          python -m app.main
+          agent_exit_code=$?
+          echo "AGENT_EXIT_CODE=${agent_exit_code}" >> "$GITHUB_ENV"
+          echo "Agent process exited with code ${agent_exit_code}."
+          exit "${agent_exit_code}"
+
+      - name: Write sanitized diagnostics
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_HISTORY_BRANCH: ${{ vars.GITHUB_HISTORY_BRANCH }}
+          DIAGNOSTICS_OUTPUT_DIR: diagnostics
+        run: python -m app.deployment.diagnostics
+
+      - name: Upload sanitized diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: internship-agent-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Record workflow failure summary
+        if: failure()
+        run: |
+          echo "::error title=Internship agent failed::Inspect the failed step log and sanitized diagnostics artifact; never paste secrets into logs or issues."
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### Internship agent workflow reported a failure
+
+          GitHub sends native failure notifications according to your GitHub notification
+          settings (for scheduled runs, to the user who last modified the workflow).
+          Inspect the failed step log and the sanitized diagnostics artifact; generated
+          resumes, reports, email addresses, and secrets are never uploaded there.
+          EOF

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Job",
+  "type": "object",
+  "required": [
+    "job_id",
+    "fingerprint",
+    "company",
+    "title",
+    "location",
+    "description",
+    "source_url",
+    "employer_url",
+    "apply_url",
+    "discovered_at"
+  ],
+  "properties": {
+    "job_id": { "type": "string" },
+    "fingerprint": { "type": "string" },
+    "company": { "type": "string" },
+    "title": { "type": "string" },
+    "location": { "type": "string" },
+    "work_mode": { "type": "string" },
+    "description": { "type": "string" },
+    "source_url": { "type": "string" },
+    "employer_url": { "type": "string" },
+    "apply_url": { "type": "string" },
+    "canonical_url": { "type": "string" },
+    "stipend_text": { "type": "string" },
+    "is_paid": { "type": ["boolean", "null"] },
+    "is_internship": { "type": ["boolean", "null"] },
+    "duration_text": { "type": "string" },
+    "discovered_at": { "type": "string", "format": "date-time" },
+    "provenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_url", "discovered_at", "raw_title"],
+        "properties": {
+          "source_url": { "type": "string" },
+          "discovered_at": { "type": "string", "format": "date-time" },
+          "raw_title": { "type": "string" },
+          "raw_location": { "type": "string" },
+          "employer_url": { "type": "string" },
+          "apply_url": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

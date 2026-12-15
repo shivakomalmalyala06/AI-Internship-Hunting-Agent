@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CandidateProfile",
+  "type": "object",
+  "required": ["profile_id", "version", "name", "headline", "education", "projects", "skills", "verified_facts", "source", "updated_at"],
+  "properties": {
+    "profile_id": { "type": "string" },
+    "version": { "type": "string" },
+    "name": { "type": "string" },
+    "headline": { "type": "string" },
+    "education": { "type": "array" },
+    "projects": { "type": "array" },
+    "skills": { "type": "array" },
+    "verified_facts": { "type": "array", "items": { "type": "string" } },
+    "source": { "type": "string" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

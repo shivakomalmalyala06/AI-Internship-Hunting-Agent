@@ -1,0 +1,80 @@
+[
+  {
+    "source_url": "https://jobs.example.com/deccan-cloud/java-backend-intern",
+    "title": "Java Backend Intern",
+    "company": "Deccan Cloud Systems",
+    "location": "Hyderabad",
+    "work_mode": "Hybrid",
+    "stipend_text": "INR 20,000/month",
+    "duration_text": "6 months",
+    "employer_url": "https://careers.example.com/deccan-cloud/java-backend-intern",
+    "apply_url": "https://careers.example.com/deccan-cloud/apply/java-backend-intern",
+    "raw_text": "Deccan Cloud Systems is hiring a Java Backend Intern in Hyderabad (Hybrid). Required: Java, Spring Boot, REST APIs, MySQL, OOP, Git. Preferred: Spring Data JPA, Data Structures & Algorithms. Eligibility: B.Tech CSE/IT students graduating in 2027 or 2028 with CGPA >= 7.0. Duration: 6 months. Stipend: INR 20,000/month. Status: Open and accepting applications.",
+    "discovered_at": "2026-12-14T06:30:00Z"
+  },
+  {
+    "source_url": "https://aggregator.example.org/listing/deccan-cloud-java-intern?utm_source=feed&ref=board",
+    "title": "Java Backend Intern",
+    "company": "Deccan Cloud Systems Pvt Ltd",
+    "location": "Hyd",
+    "work_mode": "Hybrid",
+    "stipend_text": "INR 20,000/month",
+    "duration_text": "6 months",
+    "employer_url": "https://careers.example.com/deccan-cloud/java-backend-intern?utm_medium=aggregator",
+    "apply_url": "https://careers.example.com/deccan-cloud/apply/java-backend-intern",
+    "raw_text": "Deccan Cloud Systems is hiring a Java Backend Intern in Hyderabad (Hybrid). Required: Java, Spring Boot, REST APIs, MySQL, OOP, Git. Preferred: Spring Data JPA, Data Structures & Algorithms. Eligibility: B.Tech CSE/IT students graduating in 2027 or 2028 with CGPA >= 7.0. Duration: 6 months. Stipend: INR 20,000/month. Status: Open and accepting applications.",
+    "discovered_at": "2026-12-14T07:00:00Z"
+  },
+  {
+    "source_url": "https://jobs.example.com/nizam-fintech/full-stack-intern",
+    "title": "Full Stack Intern (Java + React)",
+    "company": "Nizam FinTech Labs",
+    "location": "Remote (India)",
+    "work_mode": "Remote",
+    "stipend_text": "INR 18,000/month",
+    "duration_text": "3 months",
+    "employer_url": "https://careers.example.com/nizam-fintech/full-stack-intern",
+    "apply_url": "https://careers.example.com/nizam-fintech/apply/full-stack-intern",
+    "raw_text": "Nizam FinTech Labs invites applications for Full Stack Intern (Remote, India-eligible). Required skills: Java, Spring Boot, React.js, JavaScript, SQL, REST APIs. Preferred: MySQL, GitHub. Eligibility: Undergraduate CS students (2028 batch welcome). Stipend: INR 18,000/month. Open for applications.",
+    "discovered_at": "2026-12-14T06:45:00Z"
+  },
+  {
+    "source_url": "https://jobs.example.com/kaveri-core/sde-intern",
+    "title": "Software Engineer Intern",
+    "company": "Kaveri Core Platforms",
+    "location": "Bangalore",
+    "work_mode": "Onsite",
+    "stipend_text": "INR 25,000/month",
+    "duration_text": "6 months",
+    "employer_url": "https://careers.example.com/kaveri-core/sde-intern",
+    "apply_url": "https://careers.example.com/kaveri-core/apply/sde-intern",
+    "raw_text": "Kaveri Core Platforms seeks a Software Engineer Intern in Bengaluru. Required: Java, Data Structures & Algorithms, OOP, DBMS, SQL. Preferred: REST APIs, Spring Boot, Docker. Eligibility: B.Tech CSE graduating 2028, minimum CGPA 7.5. Paid internship INR 25,000/month.",
+    "discovered_at": "2026-12-14T06:50:00Z"
+  },
+  {
+    "source_url": "https://jobs.example.com/legacy-systems/senior-java-2025",
+    "title": "Associate Java Engineer (2025 Batch Only)",
+    "company": "Legacy Systems Corp",
+    "location": "Pune",
+    "work_mode": "Onsite",
+    "stipend_text": "Not stated",
+    "duration_text": "Full-time",
+    "employer_url": "https://careers.example.com/legacy-systems/senior-java-2025",
+    "apply_url": "https://careers.example.com/legacy-systems/apply/senior-java-2025",
+    "raw_text": "Full-time entry role for 2025 graduates only. Requires 1+ year production Kubernetes and Kafka experience. Applications closed.",
+    "discovered_at": "2026-12-14T06:15:00Z"
+  },
+  {
+    "source_url": "https://jobs.example.com/apex-gateways/backend-intern",
+    "title": "Java Backend Intern",
+    "company": "Apex Gateways Ltd",
+    "location": "Hyderabad",
+    "work_mode": "Onsite",
+    "stipend_text": "Not stated",
+    "duration_text": "6 months",
+    "employer_url": "https://careers.example.com/apex-gateways/backend-intern",
+    "apply_url": "https://careers.example.com/apex-gateways/apply/backend-intern",
+    "raw_text": "Login required: Please sign in to view full Java Backend Intern application details and pass CAPTCHA.",
+    "discovered_at": "2026-12-14T06:20:00Z"
+  }
+]

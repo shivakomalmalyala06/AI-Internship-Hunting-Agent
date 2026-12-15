@@ -1,0 +1,53 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+credentials.json
+token.json
+google_oauth*.json
+service_account*.json
+
+# Private Candidate Documents & Generated Personal Artifacts
+*Shiva_Komal_Resume*
+*master_resume*
+master_resume.*
+SHIVA_PROFESSIONAL_IDENTITY.md
+data/private/
+generated/*
+!generated/.gitkeep
+*.pdf
+*.docx
+!docs/**/*.pdf
+!docs/**/*.docx
+
+# Local Databases & Runtime State
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+logs/
+*.log
+diagnostics/
+
+# Python & Testing
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
