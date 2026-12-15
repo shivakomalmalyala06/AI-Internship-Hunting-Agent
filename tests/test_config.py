@@ -79,3 +79,41 @@ def test_rejects_jobs_per_report_exceeding_weekly_target(tmp_path: Path) -> None
             env_file=tmp_path / "missing.env",
             environ={"JOBS_PER_REPORT": "10", "WEEKLY_JOB_TARGET": "5"},
         )
+
+
+def test_gmail_sender_email_accepts_blank_or_valid_and_masks_summary(
+    tmp_path: Path,
+) -> None:
+    blank = load_settings(
+        env_file=tmp_path / "missing.env",
+        environ={"GMAIL_SENDER_EMAIL": "   "},
+    )
+    assert blank.gmail_sender_email == ""
+    assert blank.safe_summary()["gmail_sender"] == "not_set"
+
+    configured = load_settings(
+        env_file=tmp_path / "missing.env",
+        environ={"GMAIL_SENDER_EMAIL": "alerts@example.com"},
+    )
+    assert configured.gmail_sender_email == "alerts@example.com"
+    assert configured.safe_summary()["gmail_sender"] == "***configured***"
+    assert "alerts@example.com" not in str(configured.safe_summary())
+
+
+@pytest.mark.parametrize(
+    "bad_sender",
+    [
+        "not-an-email",
+        "Name <alerts@example.com>",
+        "alerts@example.com\r\nBcc: evil@example.com",
+        "a@b",
+    ],
+)
+def test_gmail_sender_email_rejects_invalid_values(
+    tmp_path: Path, bad_sender: str
+) -> None:
+    with pytest.raises(ConfigurationError, match="GMAIL_SENDER_EMAIL"):
+        load_settings(
+            env_file=tmp_path / "missing.env",
+            environ={"GMAIL_SENDER_EMAIL": bad_sender},
+        )

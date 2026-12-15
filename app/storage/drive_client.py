@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from app.storage.google_auth import DRIVE_FILE_SCOPE, GoogleCredentialError, load_google_credentials
+from app.utils.logging import redact_pii_text
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 _EXPLICIT_MIME_TYPES = {
@@ -90,6 +92,35 @@ def _execute(request: Any) -> dict[str, Any]:
     raise DriveError("Drive API request did not return an executable or result object.")
 
 
+def _is_transient_drive_error(exc: Exception) -> bool:
+    """Return True for retryable Drive/transport failures (429, 5xx, timeouts)."""
+    status = (
+        getattr(exc, "status_code", None)
+        or getattr(getattr(exc, "resp", None), "status", None)
+        or getattr(exc, "code", None)
+    )
+    if status is not None:
+        try:
+            return int(status) in {429, 500, 502, 503, 504}
+        except (TypeError, ValueError):
+            return False
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in (
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+            "rate limit",
+            "temporarily unavailable",
+            "timeout",
+            "timed out",
+        )
+    )
+
+
 class GoogleDriveClient:
     """Thin Google Drive v3 wrapper with per-path folder caching.
 
@@ -103,11 +134,19 @@ class GoogleDriveClient:
         service: Any | None = None,
         media_factory: Callable[[Path, str], Any] | None = None,
         root_folder: str = "Internship-Agent",
+        max_retries: int = 3,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        redaction_terms: Sequence[str] = (),
     ) -> None:
         self._credentials = credentials
         self._service = service
         self._media_factory = media_factory or _default_media_factory
         self.root_folder = root_folder
+        self.max_retries = max(1, int(max_retries))
+        self._sleep = sleep_fn
+        self._redaction_terms = tuple(
+            term.strip() for term in redaction_terms if term and term.strip()
+        )
         self._folder_cache: dict[tuple[str, str], DriveFolder] = {}
 
     def describe(self) -> str:
@@ -129,7 +168,29 @@ class GoogleDriveClient:
         )
         return self._service
 
-    def _find_folder(self, name: str, parent_id: str) -> DriveFolder | None:
+    def _retry(self, operation: Callable[[], Any], *, label: str) -> Any:
+        """Run an idempotent Drive operation with capped exponential backoff."""
+        for attempt in range(self.max_retries):
+            try:
+                return operation()
+            except DriveError as exc:
+                if not _is_transient_drive_error(exc) or attempt + 1 >= self.max_retries:
+                    raise
+                self._sleep(min(4.0, 0.5 * (2**attempt)))
+            except Exception as exc:
+                safe_error = redact_pii_text(
+                    str(exc), self._redaction_terms
+                )[:300]
+                if not _is_transient_drive_error(exc):
+                    raise DriveError(f"{label}: {safe_error}") from None
+                if attempt + 1 >= self.max_retries:
+                    raise DriveError(
+                        f"{label} after {self.max_retries} attempt(s): {safe_error}"
+                    ) from None
+                self._sleep(min(4.0, 0.5 * (2**attempt)))
+        raise DriveError(f"{label} failed safely.")
+
+    def _find_folder_once(self, name: str, parent_id: str) -> DriveFolder | None:
         parent = parent_id or "root"
         query = (
             f"name = '{_escape_query(name)}' and "
@@ -151,7 +212,7 @@ class GoogleDriveClient:
             web_view_link=str(found.get("webViewLink", "")),
         )
 
-    def _create_folder(self, name: str, parent_id: str) -> DriveFolder:
+    def _create_folder_once(self, name: str, parent_id: str) -> DriveFolder:
         parent = parent_id or "root"
         result = _execute(
             self._get_service()
@@ -163,7 +224,7 @@ class GoogleDriveClient:
         )
         folder_id = str(result.get("id", ""))
         if not folder_id:
-            raise DriveError(f"Drive did not return an id for folder {name!r}.")
+            raise DriveError("Drive did not return an id for a created folder.")
         return DriveFolder(
             id=folder_id,
             name=str(result.get("name", name)),
@@ -176,14 +237,27 @@ class GoogleDriveClient:
         parent_id = ""
         current: DriveFolder | None = None
         for segment in path:
-            if not str(segment).strip():
+            text = str(segment).strip()
+            if not text:
                 continue
-            cache_key = (parent_id or "root", str(segment))
+            cache_key = (parent_id or "root", text)
             cached = self._folder_cache.get(cache_key)
             if cached is None:
-                cached = self._find_folder(str(segment), parent_id or "root")
-                if cached is None:
-                    cached = self._create_folder(str(segment), parent_id or "root")
+                parent = parent_id or "root"
+
+                def _find_or_create(parent: str = parent, text: str = text) -> DriveFolder:
+                    found = self._find_folder_once(text, parent)
+                    if found is not None:
+                        return found
+                    return self._create_folder_once(text, parent)
+
+                cached = self._retry(
+                    _find_or_create,
+                    label=(
+                        "Drive folder operation failed for "
+                        f"{redact_pii_text(text, self._redaction_terms)!r}"
+                    ),
+                )
                 self._folder_cache[cache_key] = cached
             parent_id = cached.id
             current = cached
@@ -191,7 +265,7 @@ class GoogleDriveClient:
             raise DriveError("Drive folder path must contain at least one segment.")
         return current
 
-    def _find_file(self, name: str, folder_id: str) -> dict[str, Any] | None:
+    def _find_file_once(self, name: str, folder_id: str) -> dict[str, Any] | None:
         query = (
             f"name = '{_escape_query(name)}' and "
             f"'{_escape_query(folder_id)}' in parents and trashed = false"
@@ -203,6 +277,46 @@ class GoogleDriveClient:
         )
         files = result.get("files", []) if isinstance(result, dict) else []
         return files[0] if files else None
+
+    def _upload_once(
+        self,
+        path: Path,
+        remote_name: str,
+        folder_id: str,
+        resolved_mime: str,
+    ) -> DriveFile:
+        media = self._media_factory(path, resolved_mime)
+        existing = self._find_file_once(remote_name, folder_id)
+        if existing:
+            result = _execute(
+                self._get_service()
+                .files()
+                .update(
+                    fileId=str(existing.get("id", "")),
+                    body={"name": remote_name},
+                    media_body=media,
+                    fields="id,name,webViewLink",
+                )
+            )
+        else:
+            result = _execute(
+                self._get_service()
+                .files()
+                .create(
+                    body={"name": remote_name, "parents": [folder_id]},
+                    media_body=media,
+                    fields="id,name,webViewLink",
+                )
+            )
+        file_id = str(result.get("id", ""))
+        if not file_id:
+            raise DriveError("Drive did not return an id for an uploaded file.")
+        return DriveFile(
+            id=file_id,
+            name=str(result.get("name", remote_name)),
+            web_view_link=str(result.get("webViewLink", ""))
+            or f"https://drive.google.com/file/d/{file_id}/view",
+        )
 
     def upload_file(
         self,
@@ -218,45 +332,12 @@ class GoogleDriveClient:
             raise DriveError(f"Local artifact does not exist: {path.name}")
         remote_name = name or path.name
         resolved_mime = mime_type or guess_mime_type(path)
-        try:
-            media = self._media_factory(path, resolved_mime)
-            existing = self._find_file(remote_name, folder_id)
-            if existing:
-                result = _execute(
-                    self._get_service()
-                    .files()
-                    .update(
-                        fileId=str(existing.get("id", "")),
-                        body={"name": remote_name},
-                        media_body=media,
-                        fields="id,name,webViewLink",
-                    )
-                )
-            else:
-                result = _execute(
-                    self._get_service()
-                    .files()
-                    .create(
-                        body={"name": remote_name, "parents": [folder_id]},
-                        media_body=media,
-                        fields="id,name,webViewLink",
-                    )
-                )
-        except DriveError:
-            raise
-        except Exception as exc:  # Google HttpError and transport errors
-            raise DriveError(
-                f"Drive upload failed for {remote_name!r}: {exc}"
-            ) from exc
-
-        file_id = str(result.get("id", ""))
-        if not file_id:
-            raise DriveError(f"Drive did not return an id for {remote_name!r}.")
-        return DriveFile(
-            id=file_id,
-            name=str(result.get("name", remote_name)),
-            web_view_link=str(result.get("webViewLink", ""))
-            or f"https://drive.google.com/file/d/{file_id}/view",
+        return self._retry(
+            lambda: self._upload_once(path, remote_name, folder_id, resolved_mime),
+            label=(
+                "Drive upload failed for "
+                f"{redact_pii_text(remote_name, self._redaction_terms)!r}"
+            ),
         )
 
     def folder_link(self, folder_id: str) -> str:
@@ -326,7 +407,11 @@ def build_drive_client(settings: Any) -> DriveClient | None:
         credentials = load_google_credentials(settings, [DRIVE_FILE_SCOPE])
     except GoogleCredentialError:
         return None
+    get_terms = getattr(settings, "get_redaction_terms", None)
+    redaction_terms = tuple(get_terms()) if callable(get_terms) else ()
     return GoogleDriveClient(
         credentials=credentials,
         root_folder=str(getattr(settings, "google_drive_root_folder", "Internship-Agent")),
+        max_retries=int(getattr(settings, "google_drive_max_retries", 3)),
+        redaction_terms=redaction_terms,
     )

@@ -22,6 +22,8 @@ from typing import Any, Callable, Protocol, Sequence
 
 from app.database.models import DeliveryStatus
 from app.storage.google_auth import GMAIL_SEND_SCOPE, GoogleCredentialError, load_google_credentials
+from app.utils.logging import redact_pii_text
+from app.utils.validation import is_valid_email_address
 
 
 class GmailError(RuntimeError):
@@ -65,21 +67,69 @@ def _execute(request: Any) -> dict[str, Any]:
     raise GmailError("Gmail API request did not return an executable or result object.")
 
 
-def _is_transient(exc: Exception) -> bool:
-    if isinstance(exc, GmailTransientError):
-        return True
+def _error_status(exc: Exception) -> int | None:
     status = (
         getattr(exc, "status_code", None)
         or getattr(getattr(exc, "resp", None), "status", None)
         or getattr(exc, "code", None)
     )
+    if status is None:
+        return None
+    try:
+        return int(status)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_transient(exc: Exception) -> bool:
+    if isinstance(exc, GmailTransientError):
+        return True
+    status = _error_status(exc)
     if status is not None:
-        try:
-            return int(status) in {429, 500, 502, 503, 504}
-        except (TypeError, ValueError):
-            return False
+        return status in {429, 500, 502, 503, 504}
     text = str(exc).lower()
     return any(token in text for token in ("429", "rate limit", "temporarily unavailable", "timeout"))
+
+
+def _is_sender_rejection(exc: Exception) -> bool:
+    """Detect Gmail rejecting the From address as an unauthorised sender."""
+    status = _error_status(exc)
+    text = str(exc).lower()
+    if status is not None and status not in {400, 403}:
+        return False
+    if status is None and not any(code in text for code in ("400", "403")):
+        return False
+    markers = (
+        "from address",
+        "from header",
+        "sendas",
+        "send-as",
+        "send as",
+        "alias",
+        "not allowed to send",
+        "sender address",
+        "invalid sender",
+        "sender not allowed",
+        "sender is not allowed",
+        "unauthorized sender",
+        "unauthorised sender",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _safe_error_text(
+    exc: Exception,
+    *,
+    sender: str = "",
+    recipient: str = "",
+    limit: int = 500,
+) -> str:
+    """Return a redacted, bounded error message safe for results and history."""
+    raw = " ".join(str(exc).split()) or type(exc).__name__
+    redacted = redact_pii_text(raw, extra_terms=(sender, recipient))
+    if len(redacted) > limit:
+        redacted = redacted[: limit - 3] + "..."
+    return redacted
 
 
 def build_mime_message(
@@ -92,10 +142,19 @@ def build_mime_message(
     sender_email: str = "",
 ) -> MIMEMultipart:
     """Build a private HTML+plain-text email, optionally attaching the report PDF."""
+    sender = sender_email.strip()
+    if not sender:
+        raise GmailError(
+            "Gmail sender email is required. Configure GMAIL_SENDER_EMAIL with the "
+            "authenticated Gmail account or a verified Gmail send-as alias."
+        )
+    if not is_valid_email_address(sender):
+        raise GmailError("Configured Gmail sender email is not a valid address.")
+    if not recipient or not is_valid_email_address(recipient):
+        raise GmailError("Gmail recipient email is not a valid address.")
     message = MIMEMultipart("mixed")
-    if sender_email:
-        message["From"] = sender_email
-    message["To"] = recipient
+    message["From"] = sender
+    message["To"] = recipient.strip()
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid(domain="internship-agent.local")
@@ -144,7 +203,9 @@ class GmailClient:
         self._service = service
         self.max_retries = max(1, max_retries)
         self._sleep = sleep_fn
-        self.sender_email = sender_email
+        self.sender_email = sender_email.strip()
+        if self.sender_email and not is_valid_email_address(self.sender_email):
+            raise GmailError("Configured Gmail sender email is not a valid address.")
 
     def describe(self) -> str:
         return "gmail"
@@ -165,6 +226,26 @@ class GmailClient:
         )
         return self._service
 
+    def _resolve_sender(self) -> str:
+        """Return the required configured sender without extra-scope API calls.
+
+        The least-privilege ``gmail.send`` scope allows ``users.messages.send`` only;
+        it does not permit ``users.getProfile`` or ``users.settings.sendAs.list``.
+        Gmail itself enforces that the MIME From address is the authenticated account
+        or a verified send-as alias when the message is sent.
+        """
+        candidate = self.sender_email.strip()
+        if not candidate:
+            raise GmailError(
+                "GMAIL_SENDER_EMAIL is not configured. The gmail.send-only OAuth scope "
+                "cannot read the Gmail profile; set GMAIL_SENDER_EMAIL to the "
+                "authenticated Gmail account or a verified Gmail send-as alias."
+            )
+        if not is_valid_email_address(candidate):
+            raise GmailError("Configured Gmail sender email is not a valid address.")
+        self.sender_email = candidate
+        return candidate
+
     def send_html(
         self,
         *,
@@ -181,21 +262,31 @@ class GmailClient:
                 error="No Gmail recipient configured.",
             )
         try:
+            sender = self._resolve_sender()
+            service = self._get_service()
             message = build_mime_message(
                 recipient=recipient,
                 subject=subject,
                 html_body=html_body,
                 text_body=text_body,
                 attachments=attachments,
-                sender_email=self.sender_email,
+                sender_email=sender,
             )
             raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
-        except Exception as exc:
+        except GmailError as exc:
             return EmailSendResult(
                 status=DeliveryStatus.FAILED,
                 recipient=recipient,
                 subject=subject,
-                error=f"Could not build email: {exc}",
+                error=str(exc),
+                attachment_count=len(attachments),
+            )
+        except Exception:
+            return EmailSendResult(
+                status=DeliveryStatus.FAILED,
+                recipient=recipient,
+                subject=subject,
+                error="Could not build Gmail message safely.",
                 attachment_count=len(attachments),
             )
 
@@ -203,8 +294,7 @@ class GmailClient:
         for attempt in range(self.max_retries):
             try:
                 result = _execute(
-                    self._get_service()
-                    .users()
+                    service.users()
                     .messages()
                     .send(userId="me", body={"raw": raw})
                 )
@@ -216,7 +306,19 @@ class GmailClient:
                     attachment_count=len(attachments),
                 )
             except Exception as exc:
-                last_error = str(exc)
+                if _is_sender_rejection(exc):
+                    return EmailSendResult(
+                        status=DeliveryStatus.FAILED,
+                        recipient=recipient,
+                        subject=subject,
+                        error=(
+                            "Gmail rejected the configured sender address. Set "
+                            "GMAIL_SENDER_EMAIL to the authenticated Gmail account "
+                            "or a verified Gmail send-as alias."
+                        ),
+                        attachment_count=len(attachments),
+                    )
+                last_error = _safe_error_text(exc, sender=sender, recipient=recipient)
                 if _is_transient(exc) and attempt + 1 < self.max_retries:
                     self._sleep(min(4.0, 0.5 * (2**attempt)))
                     continue
@@ -292,11 +394,15 @@ def build_email_client(settings: Any) -> EmailClient | None:
     recipient = str(getattr(settings, "gmail_recipient_email", "") or "").strip()
     if not recipient:
         return None
+    sender = str(getattr(settings, "gmail_sender_email", "") or "").strip()
+    if sender and not is_valid_email_address(sender):
+        return None
     try:
         credentials = load_google_credentials(settings, [GMAIL_SEND_SCOPE])
-    except GoogleCredentialError:
+        return GmailClient(
+            credentials=credentials,
+            max_retries=int(getattr(settings, "gmail_max_retries", 3)),
+            sender_email=sender,
+        )
+    except (GoogleCredentialError, GmailError):
         return None
-    return GmailClient(
-        credentials=credentials,
-        max_retries=int(getattr(settings, "gmail_max_retries", 3)),
-    )

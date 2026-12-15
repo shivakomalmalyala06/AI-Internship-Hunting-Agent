@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from app.utils.validation import is_valid_email_address
+
 
 class ConfigurationError(ValueError):
     """Raised when application configuration or required secrets are invalid."""
@@ -163,17 +165,19 @@ class Settings(BaseModel):
     monthly_firecrawl_call_budget: int = Field(default=250, ge=1, le=10000)
 
     # Google Workspace (Phase 8)
-    google_oauth_client_secrets_json: SecretStr | None = None
     google_oauth_token_json: SecretStr | None = None
     google_drive_root_folder: str = Field(default="Internship-Agent", min_length=1)
     gmail_recipient_email: str = ""
+    gmail_sender_email: str = ""
     delivery_enabled: bool = True
     gmail_max_retries: int = Field(default=3, ge=1, le=6)
+    google_drive_max_retries: int = Field(default=3, ge=1, le=6)
 
     # Durable job history (Phase 8)
     job_history_backend: Literal["auto", "local", "github", "disabled"] = "auto"
     job_history_path: Path = Field(default=Path("data/private/job_history.json"))
     job_history_dedupe_days: int = Field(default=30, ge=0, le=3650)
+    job_history_retention_days: int = Field(default=365, ge=0, le=3650)
     github_token: SecretStr | None = None
     github_repository: str = ""
     github_history_path: str = Field(default="state/job_history.json", min_length=1)
@@ -223,6 +227,14 @@ class Settings(BaseModel):
     @classmethod
     def _normalize_lower(cls, value: Any) -> str:
         return str(value).strip().lower()
+
+    @field_validator("gmail_sender_email", mode="before")
+    @classmethod
+    def _validate_gmail_sender_email(cls, value: Any) -> str:
+        candidate = str(value or "").strip()
+        if candidate and not is_valid_email_address(candidate):
+            raise ValueError("must be a valid email address")
+        return candidate
 
     @field_validator("target_roles", "preferred_locations", mode="before")
     @classmethod
@@ -276,7 +288,6 @@ class Settings(BaseModel):
         for secret in (
             self.gemini_api_key,
             self.firecrawl_api_key,
-            self.google_oauth_client_secrets_json,
             self.google_oauth_token_json,
             self.github_token,
         ):
@@ -287,10 +298,22 @@ class Settings(BaseModel):
                     for nested in _extract_nested_secret_values(raw):
                         if nested not in secrets:
                             secrets.append(nested)
-        recipient = self.gmail_recipient_email.strip()
-        if recipient:
-            secrets.append(recipient)
+        for email in (self.gmail_recipient_email, self.gmail_sender_email):
+            address = email.strip()
+            if address and address not in secrets:
+                secrets.append(address)
         return secrets
+
+    def get_redaction_terms(self) -> list[str]:
+        """Return secret, email, and candidate-name terms safe to scrub from output."""
+        terms = list(self.get_secret_values())
+        name = self.candidate_name.strip()
+        if name:
+            for term in (name, *name.split()):
+                cleaned = term.strip()
+                if len(cleaned) >= 2 and cleaned not in terms:
+                    terms.append(cleaned)
+        return terms
 
     def safe_summary(self) -> dict[str, Any]:
         """Return a redacted configuration summary safe for logs and CLI output."""
@@ -313,20 +336,22 @@ class Settings(BaseModel):
             "job_history_backend": self.job_history_backend,
             "job_history_path": str(self.job_history_path),
             "job_history_dedupe_days": self.job_history_dedupe_days,
+            "job_history_retention_days": self.job_history_retention_days,
             "github_repository": self.github_repository or "not_set",
             "github_history_path": self.github_history_path,
             "github_history_branch": self.github_history_branch or "default",
             "github_token": "***configured***" if self.github_token else "not_set",
             "delivery_enabled": self.delivery_enabled,
             "google_drive_root_folder": self.google_drive_root_folder,
-            "google_oauth_client_secrets": (
-                "***configured***" if self.google_oauth_client_secrets_json else "not_set"
-            ),
             "google_oauth_token": (
                 "***configured***" if self.google_oauth_token_json else "not_set"
             ),
             "gmail_recipient": "***configured***" if self.gmail_recipient_email else "not_set",
+            "gmail_sender": (
+                "***configured***" if self.gmail_sender_email else "not_set"
+            ),
             "gmail_max_retries": self.gmail_max_retries,
+            "google_drive_max_retries": self.google_drive_max_retries,
             "candidate_graduation_year": self.candidate_graduation_year,
             "target_roles_count": len(self.target_roles),
             "preferred_locations": list(self.preferred_locations),
@@ -362,6 +387,10 @@ def load_settings(
             return None
         return SecretStr(str(val).strip())
 
+    gmail_sender_email = str(get_val("GMAIL_SENDER_EMAIL", "") or "").strip()
+    if gmail_sender_email and not is_valid_email_address(gmail_sender_email):
+        raise ConfigurationError("GMAIL_SENDER_EMAIL must be a valid email address.")
+
     try:
         settings = Settings(
             app_env=get_val("APP_ENV", "development"),
@@ -375,17 +404,21 @@ def load_settings(
             max_firecrawl_calls_per_run=int(get_val("MAX_FIRECRAWL_CALLS_PER_RUN", 20)),
             monthly_gemini_call_budget=int(get_val("MONTHLY_GEMINI_CALL_BUDGET", 300)),
             monthly_firecrawl_call_budget=int(get_val("MONTHLY_FIRECRAWL_CALL_BUDGET", 250)),
-            google_oauth_client_secrets_json=get_secret("GOOGLE_OAUTH_CLIENT_SECRETS_JSON"),
             google_oauth_token_json=get_secret("GOOGLE_OAUTH_TOKEN_JSON"),
             google_drive_root_folder=get_val("GOOGLE_DRIVE_ROOT_FOLDER", "Internship-Agent"),
             gmail_recipient_email=get_val("GMAIL_RECIPIENT_EMAIL", ""),
+            gmail_sender_email=gmail_sender_email,
             delivery_enabled=_parse_bool(merged.get("DELIVERY_ENABLED"), True),
             gmail_max_retries=int(get_val("GMAIL_MAX_RETRIES", 3)),
+            google_drive_max_retries=int(get_val("GOOGLE_DRIVE_MAX_RETRIES", 3)),
             job_history_backend=get_val("JOB_HISTORY_BACKEND", "auto"),
             job_history_path=Path(
                 get_val("JOB_HISTORY_PATH", "data/private/job_history.json")
             ),
             job_history_dedupe_days=int(get_val("JOB_HISTORY_DEDUPE_DAYS", 30)),
+            job_history_retention_days=int(
+                get_val("JOB_HISTORY_RETENTION_DAYS", 365)
+            ),
             github_token=get_secret("GITHUB_TOKEN") or get_secret("GH_TOKEN"),
             github_repository=get_val("GITHUB_REPOSITORY", ""),
             github_history_path=get_val("GITHUB_HISTORY_PATH", "state/job_history.json"),

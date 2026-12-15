@@ -32,6 +32,15 @@ Minimum scopes requested:
 | `https://www.googleapis.com/auth/drive.file` | Create/update only files and folders created by this app |
 | `https://www.googleapis.com/auth/gmail.send` | Send the report email as the authenticated user |
 
+> **Sender configuration with least-privilege OAuth:** `gmail.send` permits only
+> `users.messages.send`; it does **not** permit `users.getProfile` or
+> `users.settings.sendAs.list`. Therefore `GMAIL_SENDER_EMAIL` must be configured
+> explicitly when delivery is enabled, using either the authenticated Gmail address
+> or a verified Gmail send-as alias. The agent sets that address in the MIME `From`
+> header and does not call the profile or send-as APIs. Gmail enforces sender
+> authorization at send time; an unverified or unauthorised `From` address is
+> rejected by Gmail and surfaces as a sanitized, non-retryable configuration error.
+
 ---
 
 ## 2. Create a Google Cloud project and OAuth client
@@ -104,7 +113,10 @@ Variables*):
 | --- | --- | --- |
 | `DELIVERY_ENABLED` | `true` | Set `false` to run without Drive/Gmail delivery (Google secrets then optional) |
 | `GOOGLE_DRIVE_ROOT_FOLDER` | `Internship-Agent` | Root folder name in private Drive |
-| `GMAIL_MAX_RETRIES` | `3` | Transient Gmail retry count (1–6) |
+| `GMAIL_SENDER_EMAIL` | blank (required when delivery is enabled) | Sender; must be the authenticated Gmail account or a verified send-as alias. Required because the least-privilege `gmail.send` token cannot read the Gmail profile or send-as list |
+| `GMAIL_MAX_RETRIES` | `3` | Transient Gmail retry attempts (1–6) |
+| `GOOGLE_DRIVE_MAX_RETRIES` | `3` | Transient Drive retry attempts with exponential backoff (1–6) |
+| `JOB_HISTORY_RETENTION_DAYS` | `365` | Prune stale never-reported discovery/rejected records; reported jobs and artifacts are preserved; `0` disables pruning |
 | `GITHUB_HISTORY_BRANCH` | default branch | Alternative unprotected branch for history commits if default is protected |
 | `JOBS_PER_REPORT` | `4` | Number of tailored roles per run (set `1` for a low-volume first live run) |
 
@@ -117,8 +129,10 @@ Get-Content "$env:USERPROFILE\google_token.json" -Raw |
 
 Paste the clipboard contents as the `GOOGLE_OAUTH_TOKEN_JSON` secret value.
 
-`GOOGLE_OAUTH_CLIENT_SECRETS_JSON` is only useful for local re-authorisation. It is
-not required for scheduled runs once `GOOGLE_OAUTH_TOKEN_JSON` is set.
+The downloaded OAuth client-secret JSON is used only as the local input to
+`scripts/google_oauth_setup.py --client-secrets`. The runtime never reads a client
+secrets environment variable or secret; scheduled runs need only
+`GOOGLE_OAUTH_TOKEN_JSON`.
 
 > If the token is pasted into a shell, workflow log, or issue by mistake, revoke it at
 > <https://myaccount.google.com/permissions> and generate a new one. Never paste
@@ -144,8 +158,11 @@ Internship-Agent/
 ```
 
 Uploads are idempotent by file name and folder: re-running the same report updates
-the existing file instead of creating duplicates. Each artifact is uploaded
-independently; one failure is recorded but does not block the email or other files.
+the existing file instead of creating duplicates. Common Drive transient failures
+(HTTP 429/5xx and timeouts) are retried with capped exponential backoff; retries
+re-check the folder/file by name so a retry cannot create duplicate files or folders.
+Permanent errors fail fast without retrying. Each artifact is uploaded independently;
+one failure is recorded but does not block the email or other files.
 
 The CSV tracker contains employer/role/URLs only — no candidate contact details.
 
@@ -167,6 +184,9 @@ If Gmail fails:
 - Successfully uploaded Drive files remain available.
 - The failure is written to the run record and durable job history.
 - The workflow exits non-zero so the failure is visible.
+- If Gmail rejects the configured `From` address (not the authenticated account or
+  a verified send-as alias), the client returns a sanitized configuration error
+  without retrying or exposing the address or token in logs.
 
 If Drive fails but Gmail succeeds, the email still sends (using local artifact
 references where Drive links are unavailable) and the run is reported as `partial`.
@@ -227,7 +247,7 @@ The workflow lives at `.github/workflows/internship-agent.yml`.
 
 1. Create/push this project to a **private** GitHub repository on its default branch,
    including `state/job_history.json`.
-2. Add the four required secrets and any optional variables from Section 4.
+2. Add the four required secrets and the `GMAIL_SENDER_EMAIL` variable (plus any other optional variables) from Section 4.
 3. Confirm *Settings → Actions → General → Workflow permissions* permits
    `contents: write`; if branch protection/rulesets block direct commits, allow
    GitHub Actions or set `GITHUB_HISTORY_BRANCH` to an unprotected branch.
@@ -244,8 +264,11 @@ The workflow lives at `.github/workflows/internship-agent.yml`.
 
 - **Missing secret or preflight failure**: the report names the secret/variable
   (`GEMINI_API_KEY`, `FIRECRAWL_API_KEY`, `GOOGLE_OAUTH_TOKEN_JSON`,
-  `GMAIL_RECIPIENT_EMAIL`, `GITHUB_TOKEN`, `GITHUB_REPOSITORY`) without printing its
-  value. Add/correct it in repository settings and re-run.
+  `GMAIL_RECIPIENT_EMAIL`, `GMAIL_SENDER_EMAIL`, `GITHUB_TOKEN`, `GITHUB_REPOSITORY`)
+  without printing its value. Add/correct it in repository settings and re-run.
+- **Gmail rejects the configured sender**: set `GMAIL_SENDER_EMAIL` to the authenticated
+  Gmail account or an alias already verified under Gmail *Settings → Accounts → Send mail
+  as*. Do not add broader Gmail scopes; the client relies on Gmail's send-time check.
 - **OAuth token expired/revoked or 401/invalid_grant**: regenerate locally with
   `scripts/google_oauth_setup.py` and replace the secret. External OAuth apps in
   *Testing* may expire refresh tokens after 7 days; publish the app or re-authorise

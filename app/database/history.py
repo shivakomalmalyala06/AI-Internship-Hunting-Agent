@@ -41,7 +41,7 @@ from app.database.models import (
     RunRecord,
     VerificationStatus,
 )
-from app.utils.logging import redact_text
+from app.utils.logging import redact_pii_text, redact_text
 
 _VERIFICATION_TO_PROCESSING: dict[VerificationStatus, JobProcessingStatus] = {
     VerificationStatus.VERIFIED_OPEN: JobProcessingStatus.VERIFIED_OPEN,
@@ -53,6 +53,68 @@ _VERIFICATION_TO_PROCESSING: dict[VerificationStatus, JobProcessingStatus] = {
 
 _REPORTED_STATUSES = {JobProcessingStatus.REPORTED}
 _MAX_HISTORY_RUNS = 200
+_HISTORY_ERROR_MAX_LENGTH = 500
+_PRUNEABLE_PROCESSING_STATUSES = {
+    JobProcessingStatus.DISCOVERED,
+    JobProcessingStatus.CLOSED,
+    JobProcessingStatus.UNVERIFIED,
+    JobProcessingStatus.REJECTED,
+    JobProcessingStatus.DUPLICATE,
+}
+
+
+def _safe_history_text(text: Any, redaction_terms: Sequence[str] = ()) -> str:
+    """Sanitize operational text before storing it in durable history."""
+    return redact_pii_text(str(text or ""), redaction_terms)[
+        :_HISTORY_ERROR_MAX_LENGTH
+    ]
+
+
+def _normalized_datetime(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def prune_history(
+    history: JobHistory,
+    *,
+    now: datetime | None = None,
+    retention_days: int = 365,
+) -> JobHistory:
+    """Prune only stale, never-reported discovery records from durable history.
+
+    Reported/delivered jobs, generated artifacts, active application records,
+    notes, and any record with links or failures are always preserved.  Setting
+    ``retention_days`` to 0 disables pruning entirely.
+    """
+    if retention_days <= 0:
+        return history
+    timestamp = _normalized_datetime(now or utcnow())
+    cutoff = timestamp - timedelta(days=retention_days)
+    kept: list[JobHistoryRecord] = []
+    for record in history.records:
+        last_seen = _normalized_datetime(record.last_seen_at)
+        has_activity = bool(
+            record.last_reported_at
+            or record.report_count
+            or record.report_links
+            or record.resume_pdf_url
+            or record.resume_docx_url
+            or record.drive_folder_url
+            or record.notes
+            or record.delivery_failures
+            or record.application_status != ApplicationStatus.NEW
+        )
+        is_stale_unreported = (
+            not has_activity
+            and record.verification_status != VerificationStatus.VERIFIED_OPEN
+            and record.processing_status in _PRUNEABLE_PROCESSING_STATUSES
+            and last_seen < cutoff
+        )
+        if not is_stale_unreported:
+            kept.append(record)
+    if len(kept) == len(history.records):
+        return history
+    return history.model_copy(update={"records": kept, "updated_at": timestamp})
 
 
 def utcnow() -> datetime:
@@ -636,10 +698,16 @@ def mark_reported(
     resume_links: dict[str, dict[str, str]],
     drive_folder_url: str = "",
     delivery_failures: Sequence[str] = (),
+    drive_delivered: bool = True,
+    gmail_delivered: bool = True,
+    redaction_terms: Sequence[str] = (),
     now: datetime | None = None,
 ) -> JobHistory:
     """Mark jobs as successfully delivered and store Drive/document links."""
     timestamp = now or utcnow()
+    safe_failures = [
+        _safe_history_text(failure, redaction_terms) for failure in delivery_failures
+    ]
     records = list(history.records)
     for entry in entries:
         job = entry.job
@@ -649,6 +717,8 @@ def mark_reported(
             index = len(records) - 1
         current = records[index]
         links = resume_links.get(job.job_id, {})
+        drive_ts = current.drive_delivered_at or (timestamp if drive_delivered else None)
+        gmail_ts = current.gmail_delivered_at or (timestamp if gmail_delivered else None)
         records[index] = current.model_copy(
             update={
                 "processing_status": JobProcessingStatus.REPORTED,
@@ -663,8 +733,74 @@ def mark_reported(
                     [*current.report_links, *report_links.values()]
                 ),
                 "delivery_failures": _unique(
-                    [*current.delivery_failures, *delivery_failures]
+                    [*current.delivery_failures, *safe_failures]
                 ),
+                "drive_delivered_at": drive_ts,
+                "gmail_delivered_at": gmail_ts,
+                "updated_at": timestamp,
+            }
+        )
+    return history.model_copy(
+        update={"records": records, "updated_at": timestamp}
+    )
+
+
+def mark_delivery_partial(
+    history: JobHistory,
+    entries: Sequence[ReportEntry],
+    *,
+    report_id: str,
+    report_links: dict[str, str],
+    resume_links: dict[str, dict[str, str]],
+    drive_folder_url: str = "",
+    delivery_failures: Sequence[str] = (),
+    drive_delivered: bool = False,
+    gmail_delivered: bool = False,
+    redaction_terms: Sequence[str] = (),
+    now: datetime | None = None,
+) -> JobHistory:
+    """Record a partial delivery while keeping jobs retryable.
+
+    Successful channel timestamps and links are preserved so the next run can
+    retry only the incomplete channel without losing prior artifacts or resending
+    an already-delivered report email.
+    """
+    timestamp = now or utcnow()
+    safe_failures = [
+        _safe_history_text(failure, redaction_terms) for failure in delivery_failures
+    ]
+    records = list(history.records)
+    for entry in entries:
+        job = entry.job
+        index = _find_record_index(records, job)
+        if index < 0:
+            records.append(_base_record(job, now=timestamp))
+            index = len(records) - 1
+        current = records[index]
+        links = resume_links.get(job.job_id, {})
+        next_status = (
+            current.processing_status
+            if current.processing_status == JobProcessingStatus.REPORTED
+            else JobProcessingStatus.GENERATED
+        )
+        drive_ts = current.drive_delivered_at or (timestamp if drive_delivered else None)
+        gmail_ts = current.gmail_delivered_at or (timestamp if gmail_delivered else None)
+        records[index] = current.model_copy(
+            update={
+                "processing_status": next_status,
+                "last_report_id": report_id,
+                "report_run_ids": _unique([*current.report_run_ids, report_id]),
+                "resume_pdf_url": links.get("pdf", current.resume_pdf_url),
+                "resume_docx_url": links.get("docx", current.resume_docx_url),
+                "drive_folder_url": drive_folder_url or current.drive_folder_url,
+                "report_links": _unique(
+                    [*current.report_links, *report_links.values()]
+                ),
+                "delivery_failures": _unique(
+                    [*current.delivery_failures, *safe_failures]
+                ),
+                "drive_delivered_at": drive_ts,
+                "gmail_delivered_at": gmail_ts,
                 "updated_at": timestamp,
             }
         )
@@ -678,10 +814,14 @@ def record_delivery_failure(
     jobs: Sequence[Job],
     failures: Sequence[str],
     *,
+    redaction_terms: Sequence[str] = (),
     now: datetime | None = None,
 ) -> JobHistory:
     """Retain delivery failures without falsely marking jobs as reported."""
     timestamp = now or utcnow()
+    safe_failures = [
+        _safe_history_text(failure, redaction_terms) for failure in failures
+    ]
     records = list(history.records)
     for job in jobs:
         index = _find_record_index(records, job)
@@ -698,7 +838,7 @@ def record_delivery_failure(
             update={
                 "processing_status": next_status,
                 "delivery_failures": _unique(
-                    [*current.delivery_failures, *failures]
+                    [*current.delivery_failures, *safe_failures]
                 ),
                 "updated_at": timestamp,
             }
@@ -714,11 +854,24 @@ def append_run_record(
     *,
     history_skipped_count: int = 0,
     delivery_status: str = "not_attempted",
+    retention_days: int = 365,
+    redaction_terms: Sequence[str] = (),
     now: datetime | None = None,
 ) -> JobHistory:
-    """Append or replace a compact run audit entry and cap retained runs."""
+    """Append or replace a compact run audit entry and apply safe retention."""
     timestamp = now or utcnow()
     counts = run_record.counts
+    error_messages: list[str] = []
+    error_categories: list[str] = []
+    for error in run_record.errors:
+        message = error.get("message")
+        if not message:
+            continue
+        category = str(error.get("category") or "unknown").strip() or "unknown"
+        safe_message = _safe_history_text(message, redaction_terms)
+        error_messages.append(f"{category}: {safe_message}")
+        if category not in error_categories:
+            error_categories.append(category)
     history_run = HistoryRunRecord(
         run_id=run_record.run_id,
         started_at=run_record.started_at,
@@ -730,16 +883,14 @@ def append_run_record(
         history_skipped_count=max(0, int(history_skipped_count)),
         quota_status=run_record.quota_status,
         delivery_status=delivery_status,
-        errors=[
-            redact_text(str(error.get("message", "")))[:500]
-            for error in run_record.errors
-            if error.get("message")
-        ][-20:],
+        errors=error_messages[-20:],
+        error_categories=error_categories[-20:],
     )
     runs = {run.run_id: run for run in history.runs}
     runs[history_run.run_id] = history_run
     ordered = sorted(runs.values(), key=lambda item: item.started_at, reverse=True)
-    return history.model_copy(
+    pruned = prune_history(history, now=timestamp, retention_days=retention_days)
+    return pruned.model_copy(
         update={"runs": ordered[:_MAX_HISTORY_RUNS], "updated_at": timestamp}
     )
 
@@ -766,6 +917,12 @@ def _merge_record(left: JobHistoryRecord, right: JobHistoryRecord) -> JobHistory
             "last_seen_at": max(left.last_seen_at, right.last_seen_at),
             "last_verified_at": _max_dt(left.last_verified_at, right.last_verified_at),
             "last_reported_at": _max_dt(left.last_reported_at, right.last_reported_at),
+            "drive_delivered_at": _max_dt(
+                left.drive_delivered_at, right.drive_delivered_at
+            ),
+            "gmail_delivered_at": _max_dt(
+                left.gmail_delivered_at, right.gmail_delivered_at
+            ),
             "updated_at": max(left.updated_at, right.updated_at),
             "report_count": max(left.report_count, right.report_count),
             "seen_count": max(left.seen_count, right.seen_count),
@@ -825,10 +982,16 @@ class JobHistoryService:
         repository: JobHistoryRepository,
         *,
         dedupe_days: int = 30,
+        retention_days: int = 365,
+        redaction_terms: Sequence[str] = (),
         now_fn: Callable[[], datetime] = utcnow,
     ) -> None:
         self.repository = repository
         self.dedupe_days = max(0, dedupe_days)
+        self.retention_days = max(0, retention_days)
+        self._redaction_terms = tuple(
+            term.strip() for term in redaction_terms if term and term.strip()
+        )
         self._now = now_fn
 
     @property
@@ -913,6 +1076,8 @@ class JobHistoryService:
         resume_links: dict[str, dict[str, str]],
         drive_folder_url: str = "",
         delivery_failures: Sequence[str] = (),
+        drive_delivered: bool = True,
+        gmail_delivered: bool = True,
     ) -> JobHistory:
         timestamp = self._now()
         return self.repository.update(
@@ -924,6 +1089,38 @@ class JobHistoryService:
                 resume_links=resume_links,
                 drive_folder_url=drive_folder_url,
                 delivery_failures=delivery_failures,
+                drive_delivered=drive_delivered,
+                gmail_delivered=gmail_delivered,
+                redaction_terms=self._redaction_terms,
+                now=timestamp,
+            )
+        )
+
+    def record_delivery_partial(
+        self,
+        entries: Sequence[ReportEntry],
+        *,
+        report_id: str,
+        report_links: dict[str, str],
+        resume_links: dict[str, dict[str, str]],
+        drive_folder_url: str = "",
+        delivery_failures: Sequence[str] = (),
+        drive_delivered: bool = False,
+        gmail_delivered: bool = False,
+    ) -> JobHistory:
+        timestamp = self._now()
+        return self.repository.update(
+            lambda history: mark_delivery_partial(
+                history,
+                entries,
+                report_id=report_id,
+                report_links=report_links,
+                resume_links=resume_links,
+                drive_folder_url=drive_folder_url,
+                delivery_failures=delivery_failures,
+                drive_delivered=drive_delivered,
+                gmail_delivered=gmail_delivered,
+                redaction_terms=self._redaction_terms,
                 now=timestamp,
             )
         )
@@ -934,7 +1131,11 @@ class JobHistoryService:
         timestamp = self._now()
         return self.repository.update(
             lambda history: record_delivery_failure(
-                history, jobs, failures, now=timestamp
+                history,
+                jobs,
+                failures,
+                redaction_terms=self._redaction_terms,
+                now=timestamp,
             )
         )
 
@@ -952,6 +1153,8 @@ class JobHistoryService:
                 run_record,
                 history_skipped_count=history_skipped_count,
                 delivery_status=delivery_status,
+                retention_days=self.retention_days,
+                redaction_terms=self._redaction_terms,
                 now=timestamp,
             )
         )
@@ -1022,13 +1225,22 @@ def _build_github_backend(settings: Any) -> GitHubContentsHistoryBackend:
     )
 
 
-def history_summary(history: JobHistory) -> dict[str, Any]:
+def history_summary(
+    history: JobHistory, *, include_errors: bool = True
+) -> dict[str, Any]:
     """Return a compact, PII-free history summary for CLI/log output."""
     status_counts: dict[str, int] = {}
     for record in history.records:
         key = record.processing_status.value
         status_counts[key] = status_counts.get(key, 0) + 1
     last_run = history.runs[0] if history.runs else None
+    last_run_summary: dict[str, Any] | None = None
+    if last_run is not None:
+        last_run_summary = last_run.model_dump(mode="json")
+        errors = last_run_summary.get("errors") or []
+        last_run_summary["error_count"] = len(errors) if isinstance(errors, list) else 0
+        if not include_errors:
+            last_run_summary.pop("errors", None)
     return {
         "schema_version": history.schema_version,
         "revision": history.revision,
@@ -1037,5 +1249,5 @@ def history_summary(history: JobHistory) -> dict[str, Any]:
         "reported_count": status_counts.get(JobProcessingStatus.REPORTED.value, 0),
         "status_counts": status_counts,
         "run_count": len(history.runs),
-        "last_run": last_run.model_dump(mode="json") if last_run else None,
+        "last_run": last_run_summary,
     }

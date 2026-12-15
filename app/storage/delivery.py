@@ -88,15 +88,19 @@ def _upload(
 
 
 def _finalize_channel(result: DeliveryChannelResult, *, label: str) -> DeliveryChannelResult:
-    if result.attempted == 0 and result.status == DeliveryStatus.NOT_ATTEMPTED:
-        result.status = DeliveryStatus.SKIPPED
-        result.message = result.message or f"{label} had no artifacts to deliver."
-    elif result.failed and result.succeeded:
+    # Terminal errors (for example a root-folder failure) must stay FAILED even
+    # when no per-artifact upload was attempted.
+    if result.status == DeliveryStatus.FAILED and not result.failed and not result.succeeded:
+        return result
+    if result.failed and result.succeeded:
         result.status = DeliveryStatus.PARTIAL
-    elif result.failed and not result.succeeded:
+    elif result.failed:
         result.status = DeliveryStatus.FAILED
     elif result.succeeded:
         result.status = DeliveryStatus.SUCCESS
+    elif result.status == DeliveryStatus.NOT_ATTEMPTED and result.attempted == 0:
+        result.status = DeliveryStatus.SKIPPED
+        result.message = result.message or f"{label} had no artifacts to deliver."
     return result
 
 
@@ -399,6 +403,7 @@ def _deliver_email(
     resume_links: dict[str, dict[str, str]],
     report_links: dict[str, str],
     drive_folder_url: str,
+    skip_email: bool = False,
 ) -> DeliveryChannelResult:
     result = DeliveryChannelResult(channel="gmail")
     if email_client is None:
@@ -410,6 +415,13 @@ def _deliver_email(
     if not recipient:
         result.status = DeliveryStatus.SKIPPED
         result.message = "GMAIL_RECIPIENT_EMAIL is not configured."
+        return result
+
+    if skip_email:
+        result.status = DeliveryStatus.SKIPPED
+        result.message = (
+            "Gmail report was already delivered for these jobs; skipping duplicate email."
+        )
         return result
 
     html_body = render_html_report(
@@ -519,6 +531,7 @@ def deliver_run_artifacts(
     rejection_reasons: Sequence[str] = (),
     evolution_summary: str = "",
     history: JobHistory | None = None,
+    skip_email: bool = False,
 ) -> DeliveryResult:
     """Upload reports/resumes to Drive and email the report, isolating failures."""
     drive_result, report_links, resume_links, drive_folder_url = _deliver_drive(
@@ -540,6 +553,7 @@ def deliver_run_artifacts(
         resume_links=resume_links,
         report_links=report_links,
         drive_folder_url=drive_folder_url,
+        skip_email=skip_email,
     )
     notes: list[str] = []
     if drive_result.status in {DeliveryStatus.FAILED, DeliveryStatus.PARTIAL}:

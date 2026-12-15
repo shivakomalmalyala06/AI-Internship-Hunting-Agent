@@ -7,6 +7,7 @@ import email
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,6 +27,7 @@ from app.database.history import (
     upsert_verifications,
 )
 from app.database.models import (
+    DeliveryChannelResult,
     DeliveryStatus,
     Job,
     JobHistory,
@@ -37,9 +39,12 @@ from app.database.models import (
 from app.main import main
 from app.notifications.gmail_client import (
     GmailClient,
+    GmailError,
     MockEmailClient,
+    build_email_client,
     build_mime_message,
 )
+from app.storage.delivery import _finalize_channel
 from app.storage.drive_client import DriveError, MockDriveClient
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -383,10 +388,12 @@ def test_gmail_mime_message_attaches_binary_pdf_without_corruption(tmp_path: Pat
         html_body="<p>Hello</p>",
         text_body="Hello",
         attachments=[pdf_path],
+        sender_email="sender@example.com",
     )
     parsed = email.message_from_bytes(message.as_bytes())
     attachments = [part for part in parsed.walk() if part.get_filename()]
 
+    assert parsed["From"] == "sender@example.com"
     assert parsed["To"] == "owner@example.com"
     assert parsed["Subject"] == "Internship report"
     assert len(attachments) == 1
@@ -403,9 +410,19 @@ class _FakeExecutable:
 
 
 class _FakeGmailService:
-    def __init__(self, failures: list[str]) -> None:
+    def __init__(
+        self,
+        failures: list[Any],
+        email_address: str = "owner@example.com",
+        send_as_entries: list[dict[str, object]] | None = None,
+    ) -> None:
         self.failures = list(failures)
         self.attempts = 0
+        self.profile_calls = 0
+        self.send_as_calls = 0
+        self.email_address = email_address
+        self.send_as_entries = list(send_as_entries or [])
+        self.last_body: dict[str, object] = {}
 
     def users(self) -> "_FakeGmailService":
         return self
@@ -413,16 +430,47 @@ class _FakeGmailService:
     def messages(self) -> "_FakeGmailService":
         return self
 
-    def send(self, **_kwargs: object) -> _FakeExecutable:
+    def settings(self) -> "_FakeGmailService":
+        return self
+
+    def sendAs(self) -> "_FakeGmailService":
+        return self
+
+    def list(self, **_kwargs: object) -> _FakeExecutable:
+        self.send_as_calls += 1
+        return _FakeExecutable({"sendAs": self.send_as_entries})
+
+    def getProfile(self, **_kwargs: object) -> _FakeExecutable:
+        self.profile_calls += 1
+        return _FakeExecutable({"emailAddress": self.email_address})
+
+    def send(self, **kwargs: object) -> _FakeExecutable:
         self.attempts += 1
         if self.failures:
-            raise RuntimeError(self.failures.pop(0))
+            failure = self.failures.pop(0)
+            if isinstance(failure, BaseException):
+                raise failure
+            raise RuntimeError(str(failure))
+        raw_body = kwargs.get("body")
+        if isinstance(raw_body, dict):
+            self.last_body = dict(raw_body)
         return _FakeExecutable({"id": "message-1"})
+
+
+class _GmailHttpError(RuntimeError):
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def test_gmail_client_retries_transient_errors_only() -> None:
     retrying = _FakeGmailService(["429 rate limit exceeded"])
-    client = GmailClient(service=retrying, max_retries=2, sleep_fn=lambda _s: None)
+    client = GmailClient(
+        service=retrying,
+        sender_email="owner@example.com",
+        max_retries=2,
+        sleep_fn=lambda _s: None,
+    )
     result = client.send_html(
         recipient="owner@example.com", subject="Report", html_body="<p>Hello</p>"
     )
@@ -430,10 +478,15 @@ def test_gmail_client_retries_transient_errors_only() -> None:
     assert result.status == DeliveryStatus.SUCCESS
     assert result.message_id == "message-1"
     assert retrying.attempts == 2
+    assert retrying.profile_calls == 0
+    assert retrying.send_as_calls == 0
 
     permanent = _FakeGmailService(["400 invalid argument", "should not be used"])
     failing_client = GmailClient(
-        service=permanent, max_retries=3, sleep_fn=lambda _s: None
+        service=permanent,
+        sender_email="owner@example.com",
+        max_retries=3,
+        sleep_fn=lambda _s: None,
     )
     failed = failing_client.send_html(
         recipient="owner@example.com", subject="Report", html_body="<p>Hello</p>"
@@ -442,6 +495,230 @@ def test_gmail_client_retries_transient_errors_only() -> None:
     assert failed.status == DeliveryStatus.FAILED
     assert permanent.attempts == 1
     assert "400 invalid argument" in failed.error
+
+
+def _decode_sent_message(service: _FakeGmailService) -> email.message.Message:
+    raw = str(service.last_body.get("raw", ""))
+    assert raw
+    return email.message_from_bytes(base64.urlsafe_b64decode(raw))
+
+
+def test_gmail_client_configured_sender_does_not_call_profile_or_sendas() -> None:
+    service = _FakeGmailService([])
+    client = GmailClient(
+        service=service,
+        sender_email="owner@example.com",
+        max_retries=1,
+        sleep_fn=lambda _s: None,
+    )
+    result = client.send_html(
+        recipient="recipient@example.com",
+        subject="Report",
+        html_body="<p>Hello</p>",
+        text_body="Hello",
+    )
+
+    assert result.status == DeliveryStatus.SUCCESS
+    assert service.attempts == 1
+    assert service.profile_calls == 0
+    assert service.send_as_calls == 0
+    assert set(service.last_body) == {"raw"}
+    parsed = _decode_sent_message(service)
+    assert parsed["From"] == "owner@example.com"
+    assert parsed["To"] == "recipient@example.com"
+
+
+def test_gmail_client_accepts_configured_alias_sender_without_api_lookup() -> None:
+    service = _FakeGmailService([])
+    client = GmailClient(
+        service=service,
+        sender_email="alerts@example.com",
+        max_retries=1,
+    )
+    result = client.send_html(
+        recipient="recipient@example.com", subject="Report", html_body="<p>Hello</p>"
+    )
+
+    assert result.status == DeliveryStatus.SUCCESS
+    assert service.attempts == 1
+    assert service.profile_calls == 0
+    assert service.send_as_calls == 0
+    assert _decode_sent_message(service)["From"] == "alerts@example.com"
+
+
+def test_gmail_client_rejected_sender_is_sanitized_and_not_retried() -> None:
+    sleeps: list[float] = []
+    service = _FakeGmailService(
+        [
+            _GmailHttpError(
+                "403 The from address alias@example.com does not match a "
+                "verified SendAs alias",
+                403,
+            ),
+            "should not be used",
+        ]
+    )
+    client = GmailClient(
+        service=service,
+        sender_email="alias@example.com",
+        max_retries=3,
+        sleep_fn=sleeps.append,
+    )
+    result = client.send_html(
+        recipient="recipient@example.com", subject="Report", html_body="<p>Hello</p>"
+    )
+
+    assert result.status == DeliveryStatus.FAILED
+    assert service.attempts == 1
+    assert sleeps == []
+    assert service.profile_calls == 0
+    assert service.send_as_calls == 0
+    assert "GMAIL_SENDER_EMAIL" in result.error
+    assert "authenticated Gmail account or a verified" in result.error
+    assert "alias@example.com" not in result.error
+
+
+def test_gmail_client_missing_sender_returns_safe_error_without_api_calls() -> None:
+    service = _FakeGmailService([])
+    client = GmailClient(service=service, max_retries=2, sleep_fn=lambda _s: None)
+    result = client.send_html(
+        recipient="recipient@example.com", subject="Report", html_body="<p>Hello</p>"
+    )
+
+    assert result.status == DeliveryStatus.FAILED
+    assert service.attempts == 0
+    assert service.profile_calls == 0
+    assert service.send_as_calls == 0
+    assert "GMAIL_SENDER_EMAIL" in result.error
+    assert "gmail.send-only" in result.error
+    assert "recipient@example.com" not in result.error
+
+
+def test_gmail_client_invalid_sender_raises_safe_error() -> None:
+    with pytest.raises(GmailError, match="valid address"):
+        GmailClient(
+            service=_FakeGmailService([]),
+            sender_email="not-an-email",
+        )
+
+
+def test_gmail_client_permanent_error_redacts_pii_and_tokens() -> None:
+    token = "ya29.SENTINELTOKEN1234567890"
+    service = _FakeGmailService(
+        [
+            _GmailHttpError(
+                "400 invalid argument for sender owner@example.com recipient "
+                f"recipient@example.com token {token}",
+                400,
+            )
+        ]
+    )
+    client = GmailClient(
+        service=service,
+        sender_email="owner@example.com",
+        max_retries=3,
+        sleep_fn=lambda _s: None,
+    )
+    result = client.send_html(
+        recipient="recipient@example.com", subject="Report", html_body="<p>Hello</p>"
+    )
+
+    assert result.status == DeliveryStatus.FAILED
+    assert service.attempts == 1
+    assert "400 invalid argument" in result.error
+    assert "owner@example.com" not in result.error
+    assert "recipient@example.com" not in result.error
+    assert token not in result.error
+    assert "[REDACTED]" in result.error
+
+
+def test_build_mime_message_rejects_missing_or_invalid_addresses() -> None:
+    with pytest.raises(GmailError, match="sender"):
+        build_mime_message(
+            recipient="recipient@example.com",
+            subject="Report",
+            html_body="<p>Hello</p>",
+            sender_email="",
+        )
+    with pytest.raises(GmailError, match="sender"):
+        build_mime_message(
+            recipient="recipient@example.com",
+            subject="Report",
+            html_body="<p>Hello</p>",
+            sender_email="invalid",
+        )
+    with pytest.raises(GmailError, match="recipient"):
+        build_mime_message(
+            recipient="invalid",
+            subject="Report",
+            html_body="<p>Hello</p>",
+            sender_email="owner@example.com",
+        )
+
+
+def test_build_email_client_passes_configured_sender_to_gmail_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    sentinel = object()
+    calls: list[tuple[object, list[str]]] = []
+
+    def _fake_loader(settings, scopes):
+        calls.append((settings, list(scopes)))
+        return sentinel
+
+    monkeypatch.setattr(
+        "app.notifications.gmail_client.load_google_credentials", _fake_loader
+    )
+    settings = SimpleNamespace(
+        delivery_enabled=True,
+        mock_mode=False,
+        gmail_recipient_email="recipient@example.com",
+        gmail_sender_email="alerts@example.com",
+        gmail_max_retries=4,
+        google_oauth_token_json=None,
+    )
+    client = build_email_client(settings)
+    assert isinstance(client, GmailClient)
+    assert client.sender_email == "alerts@example.com"
+    assert client.max_retries == 4
+    assert len(calls) == 1
+    assert calls[0][1] == ["https://www.googleapis.com/auth/gmail.send"]
+
+
+def test_build_email_client_missing_sender_fails_safely_at_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    calls: list[list[str]] = []
+
+    def _fake_loader(settings, scopes):
+        calls.append(list(scopes))
+        return object()
+
+    monkeypatch.setattr(
+        "app.notifications.gmail_client.load_google_credentials", _fake_loader
+    )
+    settings = SimpleNamespace(
+        delivery_enabled=True,
+        mock_mode=False,
+        gmail_recipient_email="recipient@example.com",
+        gmail_sender_email="",
+        gmail_max_retries=3,
+        google_oauth_token_json=None,
+    )
+    client = build_email_client(settings)
+    assert isinstance(client, GmailClient)
+    assert client.sender_email == ""
+    assert calls == [["https://www.googleapis.com/auth/gmail.send"]]
+
+    result = client.send_html(
+        recipient="recipient@example.com", subject="Report", html_body="<p>Hello</p>"
+    )
+    assert result.status == DeliveryStatus.FAILED
+    assert "GMAIL_SENDER_EMAIL" in result.error
 
 
 class SingleResumeFailureDrive(MockDriveClient):
@@ -584,8 +861,17 @@ def test_gmail_failure_keeps_artifacts_and_records_failure(tmp_path: Path) -> No
         for record in payload["records"]
         if record["processing_status"] == "REPORTED"
     ]
-    assert len(reported) == 3
-    assert all(record["delivery_failures"] for record in reported)
+    # Gmail failed, so jobs must remain retryable (GENERATED, not REPORTED).
+    assert reported == []
+    generated = [
+        record
+        for record in payload["records"]
+        if record["processing_status"] == "GENERATED"
+    ]
+    assert len(generated) == 3
+    assert all(record["delivery_failures"] for record in generated)
+    assert all(record["drive_delivered_at"] for record in generated)
+    assert all(record["gmail_delivered_at"] is None for record in generated)
 
 
 def test_total_delivery_failure_leaves_jobs_retryable(tmp_path: Path) -> None:
@@ -616,3 +902,220 @@ def test_total_delivery_failure_leaves_jobs_retryable(tmp_path: Path) -> None:
     fresh, skipped = service.filter_new_verified_jobs(verified, history)
     assert skipped == []
     assert len(fresh) == len(verified)
+
+
+def test_retry_after_drive_succeeded_gmail_failed_sends_email_and_marks_reported(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    drive = MockDriveClient()
+    mail = MockEmailClient(simulate_failure=True)
+
+    first = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert first.delivery_status == "partial"
+    assert len(mail.sent) == 1
+    history = JobHistoryService(repo).load()
+    generated = [
+        record
+        for record in history.records
+        if record.processing_status == JobProcessingStatus.GENERATED
+    ]
+    assert len(generated) == 3
+    assert all(record.drive_delivered_at for record in generated)
+    assert all(record.gmail_delivered_at is None for record in generated)
+    assert JobProcessingStatus.REPORTED not in {
+        record.processing_status for record in history.records
+    }
+
+    mail.simulate_failure = False
+    second = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert second.delivery_status == "success"
+    assert len(mail.sent) == 2
+    retried = JobHistoryService(repo).load()
+    reported = [
+        record
+        for record in retried.records
+        if record.processing_status == JobProcessingStatus.REPORTED
+    ]
+    assert len(reported) == 3
+    assert all(record.gmail_delivered_at for record in reported)
+    assert all(record.resume_pdf_url for record in reported)
+
+
+def test_retry_after_gmail_succeeded_drive_failed_skips_duplicate_email(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    drive = MockDriveClient(fail_all=True)
+    mail = MockEmailClient()
+
+    first = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert first.delivery_status == "partial"
+    assert len(mail.sent) == 1
+    history = JobHistoryService(repo).load()
+    generated = [
+        record
+        for record in history.records
+        if record.processing_status == JobProcessingStatus.GENERATED
+    ]
+    assert len(generated) == 3
+    assert all(record.gmail_delivered_at for record in generated)
+    assert all(record.drive_delivered_at is None for record in generated)
+    assert JobProcessingStatus.REPORTED not in {
+        record.processing_status for record in history.records
+    }
+
+    drive.fail_all = False
+    second = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert second.delivery_status == "success"
+    # Email was already delivered on the first attempt; do not resend it.
+    assert len(mail.sent) == 1
+    retried = JobHistoryService(repo).load()
+    reported = [
+        record
+        for record in retried.records
+        if record.processing_status == JobProcessingStatus.REPORTED
+    ]
+    assert len(reported) == 3
+    assert all(record.drive_delivered_at for record in reported)
+    assert all(record.gmail_delivered_at for record in reported)
+    assert all(record.resume_pdf_url for record in reported)
+
+
+def test_both_channels_fail_then_retry_and_then_dedupe(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    drive = MockDriveClient(fail_all=True)
+    mail = MockEmailClient(simulate_failure=True)
+
+    first = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert first.delivery_status == "failed"
+    failed_history = JobHistoryService(repo).load()
+    generated = [
+        record
+        for record in failed_history.records
+        if record.processing_status == JobProcessingStatus.GENERATED
+    ]
+    assert len(generated) == 3
+    assert all(record.drive_delivered_at is None for record in generated)
+    assert all(record.gmail_delivered_at is None for record in generated)
+    assert JobProcessingStatus.REPORTED not in {
+        record.processing_status for record in failed_history.records
+    }
+
+    drive.fail_all = False
+    mail.simulate_failure = False
+    second = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert second.delivery_status == "success"
+    assert len(mail.sent) == 2
+
+    third = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+    assert third.counts["history_skipped"] == 3
+    assert third.counts["recommended"] == 0
+    assert len(mail.sent) == 3
+    assert "0 qualified roles" in mail.sent[-1]["subject"]
+
+
+def test_finalize_channel_never_masks_failures_as_skipped() -> None:
+    folder_failures = DeliveryChannelResult(channel="google_drive", failed=3)
+    assert _finalize_channel(folder_failures, label="Google Drive").status == (
+        DeliveryStatus.FAILED
+    )
+
+    partial = DeliveryChannelResult(channel="google_drive", failed=1, succeeded=1)
+    assert _finalize_channel(partial, label="Google Drive").status == (
+        DeliveryStatus.PARTIAL
+    )
+
+    success = DeliveryChannelResult(channel="google_drive", succeeded=2)
+    assert _finalize_channel(success, label="Google Drive").status == (
+        DeliveryStatus.SUCCESS
+    )
+
+    skipped = DeliveryChannelResult(channel="google_drive")
+    assert _finalize_channel(skipped, label="Google Drive").status == (
+        DeliveryStatus.SKIPPED
+    )
+
+    root_failure = DeliveryChannelResult(
+        channel="google_drive", status=DeliveryStatus.FAILED
+    )
+    assert _finalize_channel(root_failure, label="Google Drive").status == (
+        DeliveryStatus.FAILED
+    )
+
+
+class SubfolderFailureDrive(MockDriveClient):
+    """Mock Drive whose nested folder creation always fails."""
+
+    def ensure_folder(self, path):
+        if len([segment for segment in path if str(segment).strip()]) > 1:
+            raise DriveError("Simulated nested folder creation failure.")
+        return super().ensure_folder(path)
+
+
+def test_all_drive_folder_failures_are_reported_as_failed_not_skipped(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    drive = SubfolderFailureDrive()
+    mail = MockEmailClient()
+
+    record = run_agent(
+        settings,
+        sample_jobs_path=SAMPLE_JOBS,
+        history_repository=repo,
+        drive_client=drive,
+        email_client=mail,
+    )
+
+    assert record.delivery_status == "partial"
+    assert record.counts["drive_uploads"] == 0
+    assert record.counts["delivery_failures"] >= 1
+    assert any(error["category"] == "delivery_error" for error in record.errors)
+    assert len(mail.sent) == 1

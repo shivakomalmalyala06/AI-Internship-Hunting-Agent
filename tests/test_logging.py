@@ -12,6 +12,7 @@ from app.utils.logging import (
     SecretRedactionFilter,
     get_logger,
     log_stage,
+    redact_pii_text,
     setup_logging,
 )
 
@@ -52,6 +53,51 @@ def test_json_logging_includes_run_id_and_redacts_secrets() -> None:
     second = json.loads(lines[1])
     assert second["details"]["stage"] == "discovery"
     assert second["details"]["discovered"] == 4
+
+
+def test_logging_and_filter_redact_pii_emails_and_resume_filenames() -> None:
+    stream = io.StringIO()
+    logger = setup_logging(
+        level="INFO",
+        log_format="json",
+        run_id="run_test_pii",
+        secrets=["Shiva", "Komal", "batch2-secret-SENTINEL-12345"],
+    )
+    handler = logger.handlers[0]
+    assert isinstance(handler, logging.StreamHandler)
+    handler.setStream(stream)
+
+    child = get_logger("test.pii")
+    child.error(
+        "delivery failed for candidate.private@example.com Shiva Komal "
+        "Acme_Backend_Shiva_Resume.pdf token batch2-secret-SENTINEL-12345",
+        extra={
+            "extra_fields": {
+                "recipient": "candidate.private@example.com",
+                "resume": "Acme_Backend_Shiva_Resume.pdf",
+                "note": "Shiva Komal",
+            }
+        },
+    )
+
+    rendered = stream.getvalue()
+    assert "candidate.private@example.com" not in rendered
+    assert "Shiva" not in rendered
+    assert "Komal" not in rendered
+    assert "Acme_Backend_Shiva_Resume.pdf" not in rendered
+    assert "batch2-secret-SENTINEL-12345" not in rendered
+    payload = json.loads(rendered.splitlines()[0])
+    assert "[REDACTED_EMAIL]" in payload["message"]
+    assert "[REDACTED_FILENAME]" in payload["message"]
+    assert payload["details"]["recipient"] == "[REDACTED_EMAIL]"
+    assert payload["details"]["resume"] == "[REDACTED_FILENAME]"
+
+    sanitized = redact_pii_text(
+        "resume Acme_Backend_Shiva_Resume.pdf email candidate.private@example.com",
+        ["Shiva"],
+    )
+    assert "Acme_Backend_Shiva_Resume.pdf" not in sanitized
+    assert "candidate.private@example.com" not in sanitized
 
 
 def test_secret_redaction_filter_handles_empty_secrets() -> None:

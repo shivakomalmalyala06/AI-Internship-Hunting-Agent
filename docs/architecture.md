@@ -55,7 +55,12 @@ document committed to the repository:
 
 - **`state/job_history.json`** — tracked, PII-free history of job fingerprints,
   verification/processing status, first/last-seen timestamps, report IDs, Drive
-  links, and compact run audits.
+  links, and compact run audits. Error strings are redacted (secrets, email
+  addresses, candidate-name/redaction terms, generated resume filenames) and
+  truncated while structured error categories are retained. Retention pruning
+  (`JOB_HISTORY_RETENTION_DAYS`, default 365, `0` disables) removes only stale,
+  never-reported discovery/rejected records and always preserves reported/delivered
+  jobs, links/artifacts, notes, failures, and active application records.
 - **Local backend** (`JOB_HISTORY_BACKEND=local`) — atomic JSON writes for local
   development and tests. It is explicitly *not* durable in GitHub Actions.
 - **GitHub Contents backend** (`github`) — reads the file blob and writes with its
@@ -74,10 +79,19 @@ suppressed, so a genuinely re-opened role can be reported again.
 Delivery is deliberately ordered and failure-isolated:
 
 1. `app/storage/drive_client.py` creates/finds the PRD folder structure and uploads
-   each artifact by name (idempotent updates). A failed file does not stop others.
-2. `app/notifications/gmail_client.py` builds an HTML + plain-text email, rewrites
+   each artifact by name (idempotent updates). Transient Drive failures (HTTP
+   429/5xx, timeouts) are retried with capped exponential backoff; folder/file
+   operations re-check by name on each retry so retries remain idempotent and never
+   duplicate artifacts. A failed file does not stop others.
+2. `app/notifications/gmail_client.py` builds an HTML + plain-text email using the
+   validated configured `GMAIL_SENDER_EMAIL` (required when delivery is enabled;
+   must be the authenticated Gmail account or a verified send-as alias), rewrites
    resume/report references to Drive links where available, and attaches the report
-   PDF. Transient Gmail errors are retried; permanent errors are returned safely.
+   PDF. With the least-privilege `gmail.send` scope it never calls `users.getProfile`
+   or `users.settings.sendAs.list`; Gmail enforces sender authorization at send time,
+   and a rejected From address is reported as a sanitized, non-retryable configuration
+   error. Transient Gmail errors are retried; other permanent errors are returned
+   safely.
 3. `app/storage/delivery.py` aggregates per-channel/per-file results. Local artifacts
    are never deleted. The runner records `success`, `partial`, `failed`, or `skipped`
    in `RunRecord.delivery_status` and in durable history.
@@ -103,15 +117,18 @@ agent logic.
   than overlapping. The history backend's blob-SHA optimistic concurrency remains a second
   layer of protection.
 - **Execution sequence**:
-  1. `actions/checkout` (private repo, `persist-credentials: false`, shallow fetch).
-  2. `actions/setup-python` (Python 3.11, pip cache) and bounded dependency install from
+  1. `actions/checkout` pinned to a full commit SHA (private repo,
+     `persist-credentials: false`, shallow fetch).
+  2. `actions/setup-python` pinned to a full commit SHA (Python 3.11, pip cache) and
+     bounded dependency install from
      `requirements.txt` via `python -m pip install --no-input -r requirements.txt`
      (no `--upgrade`, no paid services).
   3. `python -m app.deployment.preflight`: validates that `MOCK_MODE=false`, `GEMINI_API_KEY`,
      `FIRECRAWL_API_KEY`, delivery secrets (`GOOGLE_OAUTH_TOKEN_JSON` with authorised-user
-     fields and `drive.file` + `gmail.send` scopes, `GMAIL_RECIPIENT_EMAIL` when delivery is
-     enabled), `GITHUB_TOKEN`/`GITHUB_REPOSITORY`, and a durable `github`/`auto` history backend
-     are present. It prints only check names/status, never values.
+     fields and `drive.file` + `gmail.send` scopes, `GMAIL_RECIPIENT_EMAIL` and
+     `GMAIL_SENDER_EMAIL` when delivery is enabled), optional retry/retention variable
+     ranges, `GITHUB_TOKEN`/`GITHUB_REPOSITORY`, and a durable `github`/`auto` history
+     backend are present. It prints only check names/status, never values.
   4. `python -m app.main --validate-config`: existing configuration validation + redacted
      summary, after secrets are passed only to the steps that need them.
   5. `python -m app.main --show-job-history` with the workflow-forced GitHub backend:
@@ -127,8 +144,8 @@ agent logic.
      status/error note are included; nested OAuth fields and configured secrets are
      scrubbed. Candidate data, generated resumes/reports, email addresses, raw logs, and
      credentials are never uploaded.
-  8. `actions/upload-artifact` (`if: always()`): uploads only `diagnostics/` (14-day
-     retention), with `if-no-files-found: ignore`.
+  8. `actions/upload-artifact` pinned to a full commit SHA (`if: always()`): uploads
+     only `diagnostics/` (14-day retention), with `if-no-files-found: ignore`.
   9. `if: failure()`: emits a GitHub error annotation and failure note in the step summary;
      GitHub's native failure notifications follow the repository owner's GitHub
      notification settings (scheduled-run failures notify the user who last modified the
@@ -136,8 +153,10 @@ agent logic.
 - **Secret handling**: repository secrets are referenced only via `${{ secrets.* }}` env
   entries on the preflight and agent steps (and `GITHUB_TOKEN` on history/diagnostics steps);
   optional settings come from repository variables. Structured logs redact API token
-  patterns, configured secret values, nested Google OAuth token fields, and recipient email;
-  the CLI's final run-record JSON is redacted again before printing.
+  patterns, configured secret values, nested Google OAuth token fields, configured
+  sender/recipient email addresses, candidate-name terms, and generated resume filenames;
+  the CLI's final run-record JSON is redacted again before printing, and
+  `--show-job-history` omits raw historical error strings.
 - **Failure semantics preserved from Phases 6–8**: the agent still produces local HTML/PDF
   reports for empty/partial runs; total delivery failure leaves jobs `GENERATED` (retryable)
   and never marks them `REPORTED`; partial delivery is recorded with `delivery_failures` and

@@ -141,6 +141,13 @@ A job is skipped only when its report was **successfully delivered** within
 closed/rejected listings are never suppressed, so a genuinely reopened role can be
 reported again.
 
+Durable history is bounded safely: `JOB_HISTORY_RETENTION_DAYS` (default 365; `0`
+disables pruning) removes only stale, never-reported discovery/rejected records.
+Reported/delivered jobs, artifacts, notes, recorded failures, and active application
+records are always preserved. Stored error strings are redacted and truncated; the
+history keeps structured error categories plus sanitized messages, and the
+`--show-job-history` CLI prints counts/categories without raw historical error text.
+
 Inspect the durable history without running the pipeline:
 
 ```powershell
@@ -165,8 +172,14 @@ For live Google setup (OAuth scopes, one-time token, GitHub Secrets), see
 [`docs/google-workspace-setup.md`](docs/google-workspace-setup.md).
 
 Required/recommended GitHub configuration: `GOOGLE_OAUTH_TOKEN_JSON` and
-`GMAIL_RECIPIENT_EMAIL` secrets; optional `GOOGLE_DRIVE_ROOT_FOLDER`,
-`DELIVERY_ENABLED`, and `GMAIL_MAX_RETRIES` variables. `GITHUB_TOKEN` is provided
+`GMAIL_RECIPIENT_EMAIL` secrets; `GMAIL_SENDER_EMAIL` variable (required when
+delivery is enabled); optional `GOOGLE_DRIVE_ROOT_FOLDER`, `DELIVERY_ENABLED`,
+`GMAIL_MAX_RETRIES`, `GOOGLE_DRIVE_MAX_RETRIES`, and
+`JOB_HISTORY_RETENTION_DAYS` variables. The OAuth
+client-secret JSON is used only as the local input to `scripts/google_oauth_setup.py`
+and is not a runtime secret. Drive transient 429/5xx/timeout errors are retried with
+capped exponential backoff while re-checking the target by name for idempotency.
+`GITHUB_TOKEN` is provided
 automatically by Actions for history writes; the Phase 9 workflow grants
 `permissions: contents: write` (or set `GITHUB_HISTORY_BRANCH` to an unprotected
 branch). In live mode, enabled delivery with missing credentials is recorded as a
@@ -195,9 +208,9 @@ to a paid service or runs `pip install --upgrade`.
 
 ### What the workflow does
 
-1. Checks out the private repository with `persist-credentials: false` and a shallow fetch.
+1. Checks out the private repository with `persist-credentials: false` and a shallow fetch. Third-party actions are pinned to full commit SHAs (version comments alongside).
 2. Sets up Python 3.11 with pip caching and installs the bounded dependencies in `requirements.txt` (`python -m pip install --no-input -r requirements.txt`).
-3. Runs `python -m app.deployment.preflight` to verify required secrets, OAuth token shape/scopes, and GitHub repository/history configuration **without printing any values**.
+3. Runs `python -m app.deployment.preflight` to verify required secrets, OAuth token shape/scopes, required sender and optional retry/retention variables, and GitHub repository/history configuration **without printing any values**.
 4. Runs `python -m app.main --validate-config` to validate application settings and print a redacted summary.
 5. Runs `python -m app.main --show-job-history` to prove the GitHub Contents history backend is readable before spending any AI/discovery quota.
 6. Runs `python -m app.main` (the existing agent entry point). It captures the exit code, writes it to `AGENT_EXIT_CODE`, and re-exits with that code so failures remain failures.
@@ -230,7 +243,10 @@ Variables*):
 | --- | --- | --- |
 | `DELIVERY_ENABLED` | `true` | Set `false` to run without Drive/Gmail delivery |
 | `GOOGLE_DRIVE_ROOT_FOLDER` | `Internship-Agent` | Root folder in private Google Drive |
-| `GMAIL_MAX_RETRIES` | `3` | Transient Gmail retry count (1–6) |
+| `GMAIL_SENDER_EMAIL` | blank (required when delivery is enabled) | Sender must be the authenticated Gmail account or a verified send-as alias; required because the least-privilege `gmail.send` scope cannot read the Gmail profile or send-as list |
+| `GMAIL_MAX_RETRIES` | `3` | Transient Gmail retry attempts (1–6) |
+| `GOOGLE_DRIVE_MAX_RETRIES` | `3` | Transient Drive retry attempts with exponential backoff (1–6) |
+| `JOB_HISTORY_RETENTION_DAYS` | `365` | Prune stale never-reported discovery/rejected records; `0` disables pruning |
 | `GITHUB_HISTORY_BRANCH` | repository default branch | Branch for history commits if the default branch is protected |
 | `JOBS_PER_REPORT` | `4` | Number of tailored roles per run (useful for a low-volume first live run) |
 
@@ -245,7 +261,7 @@ Variables*):
    - **Step logs**: structured JSON logs include a `run_id`; secrets and candidate email addresses are redacted.
    - **Run summary**: the run page shows counts, history backend, quota status, and delivery status without PII.
    - **Artifacts**: download `internship-agent-diagnostics-<run_id>-<attempt>` → `run_summary.json` (sanitized operational diagnostics only).
-   - **Drive/Gmail**: verify the report email and private Drive tree; jobs are marked `REPORTED` only when delivery succeeds or is partially successful, and any delivery failure is recorded.
+   - **Drive/Gmail**: verify the report email and private Drive tree. Jobs remain `GENERATED` and retryable until both Drive and Gmail delivery channels succeed; only then are they marked `REPORTED`. Partial delivery preserves successful artifacts, records `delivery_failures`, and retries only the missing channel on the next run.
    - **History**: confirm a `chore: update internship job history [skip ci]` commit updated `state/job_history.json`.
 7. A later manual or scheduled run skips recently delivered jobs and does not re-generate their resumes.
 
@@ -264,7 +280,7 @@ Variables*):
 - **`history_write_error` / HTTP 403 or 409**: 403 usually means missing Contents write permission or protected branch; 409/422 is a blob-SHA conflict that the backend automatically retries by reloading and merging. Do not disable concurrency.
 - **`GOOGLE_OAUTH_TOKEN_JSON` invalid or missing fields/scopes**: regenerate the token locally with `scripts/google_oauth_setup.py`; the preflight checks for a JSON object with `client_id`, `client_secret`, `refresh_token`, and `drive.file` + `gmail.send` scopes.
 - **OAuth token stops working after about 7 days**: External OAuth apps in *Testing* status can expire refresh tokens after 7 days; publish the app or re-authorise weekly. See [`docs/google-workspace-setup.md`](docs/google-workspace-setup.md).
-- **Delivery `skipped` / `delivery_config_error`**: check `DELIVERY_ENABLED`, `GOOGLE_OAUTH_TOKEN_JSON`, and `GMAIL_RECIPIENT_EMAIL`. If total delivery fails, jobs stay `GENERATED` (retryable) and are not silently marked `REPORTED`; local/Drive artifacts are retained where available and the workflow exits non-zero.
+- **Delivery `skipped` / `delivery_config_error`**: check `DELIVERY_ENABLED`, `GOOGLE_OAUTH_TOKEN_JSON`, `GMAIL_RECIPIENT_EMAIL`, and `GMAIL_SENDER_EMAIL`. Set `GMAIL_SENDER_EMAIL` to the authenticated Gmail account or a verified Gmail send-as alias; Gmail rejects unauthorised senders with a sanitized configuration error. If total delivery fails, jobs stay `GENERATED` (retryable) and are not silently marked `REPORTED`; local/Drive artifacts are retained where available and the workflow exits non-zero.
 - **Windows local development**: if `pip.exe` is blocked by Windows Application Control, use `python -m pip ...` instead.
 
 ---

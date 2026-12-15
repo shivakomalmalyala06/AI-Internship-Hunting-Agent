@@ -28,6 +28,13 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"github_pat_[0-9A-Za-z_]{20,}"),
 )
 
+_EMAIL_PATTERN = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_RESUME_FILENAME_PATTERN = re.compile(
+    r"[A-Za-z0-9._-]*_Resume\.(?:pdf|docx)", re.IGNORECASE
+)
+_REDACTED_EMAIL = "[REDACTED_EMAIL]"
+_REDACTED_FILENAME = "[REDACTED_FILENAME]"
+
 
 def set_run_id_context(run_id: str) -> None:
     """Bind the active run_id to the current execution context."""
@@ -58,10 +65,34 @@ def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     return sanitized
 
 
+def redact_pii_text(text: str, extra_terms: Iterable[str] = ()) -> str:
+    """Redact secrets plus candidate-like PII from operational text.
+
+    Email addresses and generated resume filenames are removed in addition to
+    the secret shapes handled by :func:`redact_text`.  ``extra_terms`` can carry
+    configured candidate-name tokens for history/error sanitization.
+    """
+    if not text:
+        return text
+    terms = [term for term in extra_terms if term and len(term.strip()) >= 2]
+    # Redact filenames before literal candidate-name terms so a resume filename
+    # such as "Company_Role_Shiva_Resume.pdf" is replaced as one unit.
+    sanitized = _RESUME_FILENAME_PATTERN.sub(_REDACTED_FILENAME, text)
+    sanitized = _EMAIL_PATTERN.sub(_REDACTED_EMAIL, sanitized)
+    sanitized = redact_text(sanitized, terms)
+    # redact_text enforces a minimum length for secret patterns, but explicit
+    # candidate-name terms may legitimately be two or three characters long.
+    for term in terms:
+        cleaned = term.strip()
+        if 2 <= len(cleaned) < 4:
+            sanitized = sanitized.replace(cleaned, REDACTED)
+    return sanitized
+
+
 def _redact_value(value: Any, extra_secrets: tuple[str, ...]) -> Any:
     """Recursively sanitize strings, dicts, and lists before logging."""
     if isinstance(value, str):
-        return redact_text(value, extra_secrets)
+        return redact_pii_text(value, extra_secrets)
     if isinstance(value, dict):
         return {
             key: (
@@ -94,7 +125,7 @@ class SecretRedactionFilter(logging.Filter):
             record.run_id = get_run_id_context()
 
         if isinstance(record.msg, str):
-            record.msg = redact_text(record.msg, self._secrets)
+            record.msg = redact_pii_text(record.msg, self._secrets)
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(_redact_value(arg, self._secrets) for arg in record.args)

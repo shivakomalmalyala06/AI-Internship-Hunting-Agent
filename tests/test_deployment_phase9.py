@@ -48,6 +48,7 @@ SENTINELS = {
     "google_refresh": "google-refresh-token-SENTINEL-1234567890",
     "github": "github-token-SENTINEL-1234567890",
     "recipient": "recipient-sentinel@example.com",
+    "sender": "sender-sentinel@example.com",
 }
 
 
@@ -75,6 +76,7 @@ def _live_environment(**overrides: str) -> dict[str, str]:
         "FIRECRAWL_API_KEY": SENTINELS["firecrawl"],
         "GOOGLE_OAUTH_TOKEN_JSON": _google_token(),
         "GMAIL_RECIPIENT_EMAIL": SENTINELS["recipient"],
+        "GMAIL_SENDER_EMAIL": SENTINELS["sender"],
         "GITHUB_TOKEN": SENTINELS["github"],
         "GITHUB_REPOSITORY": "owner/private-repo",
     }
@@ -305,6 +307,7 @@ def test_preflight_accepts_valid_live_environment_without_printing_secrets() -> 
     assert report["checks"]["live_mode"] == "ok"
     assert report["checks"]["google_oauth_token"] == "configured"
     assert report["checks"]["gmail_recipient"] == "configured"
+    assert report["checks"]["gmail_sender"] == "configured"
     assert report["checks"]["github_repository"] == "ok"
 
     out, err = io.StringIO(), io.StringIO()
@@ -319,12 +322,30 @@ def test_preflight_allows_disabled_delivery_without_google_credentials() -> None
         DELIVERY_ENABLED="false",
         GOOGLE_OAUTH_TOKEN_JSON="",
         GMAIL_RECIPIENT_EMAIL="",
+        GMAIL_SENDER_EMAIL="",
     )
     report = preflight.run_preflight(env)
     assert report["status"] == "ok"
     assert report["checks"]["delivery_enabled"] == "false"
     assert report["checks"]["google_oauth_token"] == "delivery_disabled"
     assert report["checks"]["gmail_recipient"] == "delivery_disabled"
+    assert report["checks"]["gmail_sender"] == "delivery_disabled"
+
+
+def test_preflight_requires_gmail_sender_when_delivery_enabled() -> None:
+    env = _live_environment()
+    env.pop("GMAIL_SENDER_EMAIL")
+    report = preflight.run_preflight(env)
+    assert report["status"] == "preflight_error"
+    assert report["checks"]["gmail_sender"] == "missing"
+    assert any(
+        "GMAIL_SENDER_EMAIL is not configured" in message
+        and "gmail.send-only" in message
+        for message in report["errors"]
+    )
+    rendered = json.dumps(report)
+    assert "derived" not in rendered.lower()
+    _assert_no_sentinels(rendered)
 
 
 @pytest.mark.parametrize(
@@ -351,6 +372,11 @@ def test_preflight_allows_disabled_delivery_without_google_credentials() -> None
         (
             {"GMAIL_RECIPIENT_EMAIL": "not-an-email-SENTINEL-1234567890"},
             "does not look like a valid email address",
+        ),
+        ({"GMAIL_SENDER_EMAIL": ""}, "GMAIL_SENDER_EMAIL is not configured"),
+        (
+            {"GMAIL_SENDER_EMAIL": "not-an-email-SENTINEL-1234567890"},
+            "GMAIL_SENDER_EMAIL does not look like a valid email address",
         ),
         ({"GITHUB_TOKEN": ""}, "GITHUB_TOKEN"),
         ({"GITHUB_REPOSITORY": ""}, "GITHUB_REPOSITORY"),

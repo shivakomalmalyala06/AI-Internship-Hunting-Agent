@@ -14,8 +14,8 @@ import sys
 from typing import Any, Mapping, TextIO
 
 from app.storage.google_auth import DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE
+from app.utils.validation import is_valid_email_address
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _REPOSITORY_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 
 
@@ -82,8 +82,8 @@ def _check_google_token(raw_token: str) -> tuple[list[str], list[str]]:
                 + "."
             )
     else:
-        warnings.append(
-            "GOOGLE_OAUTH_TOKEN_JSON has no 'scopes' field; scope grant cannot be pre-checked."
+        errors.append(
+            "GOOGLE_OAUTH_TOKEN_JSON is missing the 'scopes' field; re-authorise locally."
         )
 
     return errors, warnings
@@ -143,7 +143,7 @@ def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
             errors.append(
                 "GMAIL_RECIPIENT_EMAIL is not configured as a GitHub Actions secret."
             )
-        elif not _EMAIL_RE.match(recipient):
+        elif not is_valid_email_address(recipient):
             checks["gmail_recipient"] = "invalid"
             errors.append(
                 "GMAIL_RECIPIENT_EMAIL does not look like a valid email address "
@@ -151,9 +151,28 @@ def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
             )
         else:
             checks["gmail_recipient"] = "configured"
+
+        sender = _text(env, "GMAIL_SENDER_EMAIL")
+        if not sender:
+            checks["gmail_sender"] = "missing"
+            errors.append(
+                "GMAIL_SENDER_EMAIL is not configured. The least-privilege "
+                "gmail.send-only OAuth token cannot read the Gmail profile; set "
+                "GMAIL_SENDER_EMAIL to the authenticated Gmail account or a verified "
+                "Gmail send-as alias."
+            )
+        elif not is_valid_email_address(sender):
+            checks["gmail_sender"] = "invalid"
+            errors.append(
+                "GMAIL_SENDER_EMAIL does not look like a valid email address "
+                "(value not shown)."
+            )
+        else:
+            checks["gmail_sender"] = "configured"
     else:
         checks["google_oauth_token"] = "delivery_disabled"
         checks["gmail_recipient"] = "delivery_disabled"
+        checks["gmail_sender"] = "delivery_disabled"
 
     if _text(env, "GITHUB_TOKEN"):
         checks["github_token"] = "configured"
@@ -182,6 +201,30 @@ def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
         )
     else:
         checks["job_history_backend"] = backend
+
+    for key, minimum, maximum in (
+        ("GMAIL_MAX_RETRIES", 1, 6),
+        ("GOOGLE_DRIVE_MAX_RETRIES", 1, 6),
+        ("JOB_HISTORY_RETENTION_DAYS", 0, 3650),
+    ):
+        raw_value = _text(env, key)
+        check_name = key.lower()
+        if not raw_value:
+            checks[check_name] = "default"
+            continue
+        try:
+            parsed = int(raw_value)
+        except ValueError:
+            checks[check_name] = "invalid"
+            errors.append(f"{key} must be an integer (value not shown).")
+            continue
+        if parsed < minimum or parsed > maximum:
+            checks[check_name] = "invalid"
+            errors.append(
+                f"{key} must be between {minimum} and {maximum} (value not shown)."
+            )
+        else:
+            checks[check_name] = str(parsed)
 
     return {
         "status": "ok" if not errors else "preflight_error",

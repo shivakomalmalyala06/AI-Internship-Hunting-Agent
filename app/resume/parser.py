@@ -76,25 +76,35 @@ def _extract_docx_text(path: Path) -> str:
     """Extract text from a DOCX file via python-docx or stdlib XML fallback."""
     try:
         from docx import Document  # type: ignore[import-not-found]
-
-        doc = Document(str(path))
-        lines: list[str] = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    lines.append(row_text)
-        return "\n".join(lines)
     except ImportError:
-        pass
+        Document = None  # type: ignore[assignment]
+    if Document is not None:
+        try:
+            doc = Document(str(path))
+            lines: list[str] = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
+            for table in doc.tables:
+                for row in table.rows:
+                    row_text = " | ".join(
+                        cell.text.strip() for cell in row.cells if cell.text.strip()
+                    )
+                    if row_text:
+                        lines.append(row_text)
+            return "\n".join(lines)
+        except Exception:
+            # python-docx can reject minimal/partially-specified OOXML packages;
+            # fall back to reading the document XML directly below.
+            pass
 
     try:
         with zipfile.ZipFile(path, "r") as zf:
             xml_bytes = zf.read("word/document.xml")
-    except (zipfile.BadZipFile, KeyError) as exc:
+    except (zipfile.BadZipFile, KeyError, OSError) as exc:
         raise ResumeParseError(f"Invalid DOCX archive: {path.name}") from exc
 
-    root = ET.fromstring(xml_bytes)
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise ResumeParseError(f"Invalid DOCX document XML: {path.name}") from exc
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     paragraphs: list[str] = []
     for p in root.findall(".//w:p", ns):

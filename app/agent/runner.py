@@ -11,9 +11,11 @@ from app.database.history import (
     JobHistoryService,
     NullHistoryBackend,
     build_history_repository,
+    find_history_record,
 )
 from app.database.models import (
     CandidateProfile,
+    DeliveryStatus,
     EvolutionArtifacts,
     Job,
     JobAnalysisResult,
@@ -59,7 +61,12 @@ from app.storage.delivery import (
     summarize_delivery_status,
 )
 from app.storage.drive_client import DriveClient, build_drive_client
-from app.utils.logging import get_logger, log_stage, setup_logging
+from app.utils.logging import (
+    get_logger,
+    log_stage,
+    redact_pii_text,
+    setup_logging,
+)
 from app.utils.run_context import RunContext
 
 
@@ -95,12 +102,13 @@ def run_agent(
     email_client: EmailClient | None = None,
 ) -> RunRecord:
     """Execute discovery, verification, matching, resumes, guides, reports, and delivery."""
-    ctx = RunContext(mode="mock" if settings.mock_mode else "live")
+    redaction_terms = tuple(settings.get_redaction_terms())
+    ctx = RunContext(mode="mock" if settings.mock_mode else "live", redaction_terms=redaction_terms)
     setup_logging(
         level=settings.log_level,
         log_format=settings.log_format,
         run_id=ctx.run_id,
-        secrets=settings.get_secret_values(),
+        secrets=redaction_terms,
     )
     logger = get_logger("agent.runner")
 
@@ -117,6 +125,8 @@ def run_agent(
     history_service = JobHistoryService(
         active_history_repo,
         dedupe_days=settings.job_history_dedupe_days,
+        retention_days=settings.job_history_retention_days,
+        redaction_terms=redaction_terms,
     )
     history = None
     if history_service.enabled:
@@ -142,7 +152,10 @@ def run_agent(
                 message=str(exc),
             )
             history_service = JobHistoryService(
-                JobHistoryRepository(NullHistoryBackend())
+                JobHistoryRepository(NullHistoryBackend()),
+                dedupe_days=settings.job_history_dedupe_days,
+                retention_days=settings.job_history_retention_days,
+                redaction_terms=redaction_terms,
             )
 
     if discovery_client is not None:
@@ -498,7 +511,9 @@ def run_agent(
     except (DiscoveryQuotaError, IntelligenceQuotaError) as exc:
         ctx.quota_status = "exhausted"
         ctx.record_error(stage="pipeline", category="quota_exceeded", message=str(exc))
-        rejection_reasons.append(f"Quota exhausted: {exc}")
+        rejection_reasons.append(
+            redact_pii_text(f"Quota exhausted: {exc}", redaction_terms)
+        )
         log_stage(
             logger,
             "pipeline",
@@ -508,7 +523,9 @@ def run_agent(
         )
     except (DiscoveryAuthError, IntelligenceAuthError) as exc:
         ctx.record_error(stage="pipeline", category="auth_error", message=str(exc))
-        rejection_reasons.append(f"Auth error: {exc}")
+        rejection_reasons.append(
+            redact_pii_text(f"Auth error: {exc}", redaction_terms)
+        )
         log_stage(
             logger,
             "pipeline",
@@ -564,11 +581,20 @@ def run_agent(
                 stage="delivery",
                 category="delivery_config_error",
                 message=(
-                    "Gmail delivery is enabled but no usable OAuth token or "
-                    "GMAIL_RECIPIENT_EMAIL was configured; set both or "
-                    "DELIVERY_ENABLED=false."
+                    "Gmail delivery is enabled but no usable OAuth token, "
+                    "GMAIL_RECIPIENT_EMAIL, or GMAIL_SENDER_EMAIL was configured; "
+                    "set them or DELIVERY_ENABLED=false."
                 ),
             )
+    # Do not resend a report email when every entry in this run was already
+    # delivered by Gmail in an earlier partial-delivery attempt.
+    previous_gmail_delivered = False
+    if report_entries and history is not None:
+        previous_gmail_delivered = all(
+            (existing := find_history_record(history, entry.job)) is not None
+            and existing.gmail_delivered_at is not None
+            for entry in report_entries
+        )
     delivery = None
     try:
         delivery = deliver_run_artifacts(
@@ -582,6 +608,7 @@ def run_agent(
             rejection_reasons=rejection_reasons,
             evolution_summary=evolution_summary,
             history=history,
+            skip_email=previous_gmail_delivered,
         )
         ctx.drive_upload_count = delivery.drive.succeeded
         ctx.delivery_failure_count = delivery.drive.failed + delivery.gmail.failed
@@ -620,7 +647,13 @@ def run_agent(
             failures = delivery_failure_messages(delivery) if delivery else [
                 "Delivery did not complete."
             ]
-            if report_entries and delivery_status in {"success", "partial"} and delivery:
+            drive_channel_delivered = bool(
+                delivery and delivery.drive.status == DeliveryStatus.SUCCESS
+            )
+            gmail_channel_delivered = bool(
+                delivery and delivery.gmail.status == DeliveryStatus.SUCCESS
+            )
+            if report_entries and delivery_status == "success" and delivery:
                 history_service.record_reported(
                     report_entries,
                     report_id=ctx.run_id,
@@ -628,6 +661,19 @@ def run_agent(
                     resume_links=delivery.resume_links,
                     drive_folder_url=delivery.drive_folder_url,
                     delivery_failures=failures,
+                    drive_delivered=drive_channel_delivered,
+                    gmail_delivered=gmail_channel_delivered,
+                )
+            elif report_entries and delivery_status == "partial" and delivery:
+                history_service.record_delivery_partial(
+                    report_entries,
+                    report_id=ctx.run_id,
+                    report_links=delivery.report_links,
+                    resume_links=delivery.resume_links,
+                    drive_folder_url=delivery.drive_folder_url,
+                    delivery_failures=failures,
+                    drive_delivered=drive_channel_delivered,
+                    gmail_delivered=gmail_channel_delivered,
                 )
             elif report_entries and delivery_status == "failed":
                 history_service.record_delivery_failure(

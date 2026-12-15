@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from app.utils.logging import redact_pii_text
+
 
 def generate_run_id(now: datetime | None = None) -> str:
     """Generate a unique, sortable run identifier for observability."""
@@ -40,14 +42,16 @@ class RunContext:
     firecrawl_calls_used: int = 0
     quota_status: str = "ok"
     errors: list[dict[str, str]] = field(default_factory=list)
+    redaction_terms: tuple[str, ...] = ()
 
     def record_error(self, stage: str, category: str, message: str) -> None:
-        """Record a structured error without storing secrets."""
+        """Record a structured, secret/PII-redacted error message."""
+        safe_message = redact_pii_text(str(message), self.redaction_terms)[:500]
         self.errors.append(
             {
                 "stage": stage,
                 "category": category,
-                "message": message,
+                "message": safe_message,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         )

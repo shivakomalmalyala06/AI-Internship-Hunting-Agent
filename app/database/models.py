@@ -491,6 +491,8 @@ class JobHistoryRecord(BaseModel):
     last_seen_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_verified_at: datetime | None = None
     last_reported_at: datetime | None = None
+    drive_delivered_at: datetime | None = None
+    gmail_delivered_at: datetime | None = None
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_report_id: str = ""
     report_count: int = Field(default=0, ge=0)
@@ -521,6 +523,7 @@ class HistoryRunRecord(BaseModel):
     quota_status: str = "ok"
     delivery_status: str = "not_attempted"
     errors: list[str] = Field(default_factory=list)
+    error_categories: list[str] = Field(default_factory=list)
 
 
 class JobHistory(BaseModel):

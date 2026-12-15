@@ -26,7 +26,7 @@ from app.resume.profile_store import (
     merge_parsed_resume_into_profile,
     save_profile_bundle,
 )
-from app.utils.logging import redact_text
+from app.utils.logging import redact_pii_text
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -117,7 +117,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except ConfigurationError as exc:
         print(
-            json.dumps({"status": "config_error", "error": str(exc)}),
+            json.dumps(
+                {"status": "config_error", "error": redact_pii_text(str(exc))}
+            ),
             file=sys.stderr,
         )
         return 2
@@ -134,11 +136,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "status": "ok",
                 "backend": repository.describe(),
                 "enabled": repository.enabled,
-                "history": history_summary(history),
+                # CLI output omits raw historical error strings and exposes only
+                # counts/error categories so stale PII cannot leak here.
+                "history": history_summary(history, include_errors=False),
             }
         except Exception as exc:
             print(
-                json.dumps({"status": "history_error", "error": str(exc)}),
+                json.dumps(
+                    {
+                        "status": "history_error",
+                        "error": redact_pii_text(
+                            str(exc), settings.get_redaction_terms()
+                        ),
+                    }
+                ),
                 file=sys.stderr,
             )
             return 5
@@ -227,8 +238,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     sample_path = Path(args.sample_file) if args.sample_file else None
     run_record = run_agent(settings, sample_jobs_path=sample_path)
-    # Redact configured secrets as a final safeguard before CI logs capture stdout.
-    print(redact_text(run_record.model_dump_json(indent=2), settings.get_secret_values()))
+    # Redact configured secrets, candidate PII, emails, and resume filenames as a
+    # final safeguard before CI logs capture stdout.
+    print(
+        redact_pii_text(
+            run_record.model_dump_json(indent=2), settings.get_redaction_terms()
+        )
+    )
     return 0 if run_record.quota_status == "ok" and not run_record.errors else 1
 
 

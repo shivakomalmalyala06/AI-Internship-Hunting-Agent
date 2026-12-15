@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,26 @@ SCOPES = (
     "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/gmail.send",
 )
+
+
+def default_output_path() -> Path:
+    """Return a default token path outside the repository (the user's home dir)."""
+    return Path.home() / "google_token.json"
+
+
+def repository_root() -> Path:
+    """Return the project root containing this helper script."""
+    return Path(__file__).resolve().parents[1]
+
+
+def is_inside_repository(path: Path, root: Path | None = None) -> bool:
+    """Return True when ``path`` resolves inside the project repository."""
+    root = (root or repository_root()).resolve()
+    try:
+        path.expanduser().resolve().relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -33,9 +54,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--out",
-        default=Path("google_token.json"),
+        default=None,
         type=Path,
-        help="Where to write the authorised-user token JSON (keep it out of the repo).",
+        help=(
+            "Where to write the authorised-user token JSON (default: "
+            "~/google_token.json, outside the repository)."
+        ),
     )
     parser.add_argument(
         "--port",
@@ -51,6 +75,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.client_secrets.is_file():
         print(
             f"Client secrets file not found: {args.client_secrets}",
+            file=sys.stderr,
+        )
+        return 2
+    output_path = (args.out or default_output_path()).expanduser()
+    if is_inside_repository(output_path):
+        print(
+            "Refusing to write the OAuth token inside the repository. "
+            "Choose a path outside the project, for example ~/google_token.json.",
             file=sys.stderr,
         )
         return 2
@@ -78,9 +110,12 @@ def main(argv: list[str] | None = None) -> int:
         access_type="offline",
     )
 
-    output_path = args.out.expanduser()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(credentials.to_json(), encoding="utf-8")
+    try:
+        os.chmod(output_path, 0o600)
+    except OSError:
+        pass
 
     print(
         json.dumps(

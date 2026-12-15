@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping, TextIO
 
 from app.config.settings import load_settings
 from app.database.history import build_history_repository, history_summary
-from app.utils.logging import redact_text
+from app.utils.logging import redact_pii_text
 
 _CONTEXT_KEYS = (
     "GITHUB_WORKFLOW",
@@ -34,8 +34,8 @@ _REDACTION_ENV_KEYS = (
     "GEMINI_API_KEY",
     "FIRECRAWL_API_KEY",
     "GOOGLE_OAUTH_TOKEN_JSON",
-    "GOOGLE_OAUTH_CLIENT_SECRETS_JSON",
     "GMAIL_RECIPIENT_EMAIL",
+    "GMAIL_SENDER_EMAIL",
     "GITHUB_TOKEN",
     "GH_TOKEN",
 )
@@ -89,12 +89,19 @@ def _redaction_values(environ: Mapping[str, str]) -> tuple[str, ...]:
         for nested in _extract_nested_secret_values(raw):
             if nested not in values:
                 values.append(nested)
+    candidate_name = str(environ.get("CANDIDATE_NAME", "") or "").strip()
+    if not candidate_name:
+        candidate_name = "Shiva Komal"
+    for term in (candidate_name, *candidate_name.split()):
+        cleaned = term.strip()
+        if len(cleaned) >= 2 and cleaned not in values:
+            values.append(cleaned)
     return tuple(values)
 
 
 def _sanitize(value: Any, secrets: tuple[str, ...]) -> Any:
     if isinstance(value, str):
-        return redact_text(value, secrets)
+        return redact_pii_text(value, secrets)
     if isinstance(value, dict):
         return {key: _sanitize(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
@@ -140,10 +147,10 @@ def collect_history_diagnostics(
         }
         if repository.enabled:
             history = repository.load()
-            summary["history"] = history_summary(history)
+            summary["history"] = history_summary(history, include_errors=False)
         return summary, ""
     except Exception as exc:  # Diagnostics must never crash the workflow.
-        return None, redact_text(str(exc), secrets)[:500]
+        return None, redact_pii_text(str(exc), secrets)[:500]
 
 
 def _safe_history_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -175,6 +182,11 @@ def _safe_history_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
             "quota_status": last_run.get("quota_status"),
             "delivery_status": last_run.get("delivery_status"),
             "error_count": len(errors) if isinstance(errors, list) else 0,
+            "error_categories": [
+                str(category)
+                for category in (last_run.get("error_categories") or [])
+                if isinstance(category, str)
+            ][:20],
         }
     return safe
 
@@ -314,7 +326,7 @@ def main(
             step_summary_path=env.get("GITHUB_STEP_SUMMARY", ""),
         )
     except Exception as exc:
-        message = redact_text(str(exc), _redaction_values(env))
+        message = redact_pii_text(str(exc), _redaction_values(env))
         print(
             json.dumps({"status": "diagnostics_error", "error": message}),
             file=err or sys.stderr,
