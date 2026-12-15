@@ -28,7 +28,8 @@ def _parse_dotenv_file(dotenv_path: Path) -> dict[str, str]:
         return {k: v for k, v in raw.items() if k and v is not None}
     except ImportError:
         parsed: dict[str, str] = {}
-        for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        # utf-8-sig tolerates a UTF-8 BOM written by Windows PowerShell/Notepad.
+        for raw_line in dotenv_path.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue

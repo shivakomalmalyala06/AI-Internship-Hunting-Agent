@@ -41,6 +41,15 @@ def test_load_settings_from_dotenv_and_env_override(tmp_path: Path) -> None:
     assert settings.preferred_locations == ["Hyderabad", "Bengaluru"]
 
 
+def test_load_settings_from_dotenv_with_utf8_bom(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_bytes(
+        b"\xef\xbb\xbfPREFERRED_LOCATIONS=Hyderabad\nMOCK_MODE=true\n"
+    )
+    settings = load_settings(env_file=env_file, environ={})
+    assert settings.preferred_locations == ["Hyderabad"]
+
+
 def test_live_mode_requires_api_keys(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="GEMINI_API_KEY"):
         load_settings(

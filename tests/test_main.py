@@ -48,6 +48,25 @@ def test_cli_mock_run_executes_without_credentials(capsys, monkeypatch, tmp_path
     assert summary["counts"]["validation_failures"] == 0
 
 
+def test_cli_learning_progress_file_accepts_utf8_bom(
+    capsys, monkeypatch, tmp_path: Path
+) -> None:
+    progress_file = tmp_path / "progress.json"
+    progress_file.write_bytes(
+        b'\xef\xbb\xbf[{"skill":"Docker","status":"Learning",'
+        b'"user_confirmed_at":"2026-12-14T00:00:00Z"}]'
+    )
+    monkeypatch.setenv("LEARNING_PROGRESS_PATH", str(tmp_path / "stored_progress.json"))
+
+    exit_code = main(
+        ["--learning-progress-file", str(progress_file), "--env-file", "nonexistent.env"]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    assert payload["progress_count"] == 1
+
+
 def test_runner_handles_quota_exhaustion_gracefully(tmp_path: Path) -> None:
     settings = load_settings(
         env_file=tmp_path / "missing.env",

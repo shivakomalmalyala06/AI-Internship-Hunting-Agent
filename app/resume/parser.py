@@ -186,7 +186,8 @@ def extract_resume_text(path: str | Path) -> tuple[str, str]:
     if suffix == ".pdf":
         return _extract_pdf_text(resume_path), "pdf"
     if suffix in {".txt", ".md"}:
-        return resume_path.read_text(encoding="utf-8"), suffix.lstrip(".")
+        # utf-8-sig tolerates a BOM from Windows PowerShell/Notepad saves.
+        return resume_path.read_text(encoding="utf-8-sig"), suffix.lstrip(".")
     raise ResumeParseError(f"Unsupported resume format: {suffix}")
 
 

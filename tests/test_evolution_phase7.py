@@ -296,6 +296,24 @@ def test_progress_updates_require_confirmation_and_flow_into_roadmap(tmp_path: P
     assert any("user-confirmed" in note for note in report.notes)
 
 
+def test_learning_progress_load_accepts_utf8_bom(tmp_path: Path) -> None:
+    progress_file = tmp_path / "learning_progress.json"
+    payload = json.dumps(
+        [
+            {
+                "skill": "Docker",
+                "status": "Learning",
+                "user_confirmed_at": "2026-12-14T00:00:00Z",
+            }
+        ]
+    )
+    progress_file.write_bytes(b"\xef\xbb\xbf" + payload.encode("utf-8"))
+
+    loaded = load_learning_progress(progress_file)
+    assert len(loaded) == 1
+    assert loaded[0].skill == "Docker"
+
+
 def test_report_markdown_snapshot_and_artifacts_include_sample_and_safety(
     tmp_path: Path,
 ) -> None:

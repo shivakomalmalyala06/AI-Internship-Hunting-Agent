@@ -33,7 +33,8 @@ def load_learning_progress(
     target = Path(path)
     if not target.is_file():
         return []
-    raw = json.loads(target.read_text(encoding="utf-8"))
+    # utf-8-sig tolerates a BOM if the private file was edited by hand on Windows.
+    raw = json.loads(target.read_text(encoding="utf-8-sig"))
     if isinstance(raw, dict):
         raw = raw.get("progress", [])
     if not isinstance(raw, list):

@@ -152,6 +152,23 @@ def test_parse_synthetic_pdf_extracts_sections(tmp_path: Path) -> None:
     assert "projects" in parsed.sections
 
 
+def test_text_resume_with_utf8_bom_parses_without_stray_character(
+    tmp_path: Path,
+) -> None:
+    resume_path = tmp_path / "resume.txt"
+    resume_path.write_bytes(
+        b"\xef\xbb\xbfShiva Komal\n"
+        b"B.Tech CSE Student | Java Backend Developer | synthetic.user@example.com\n"
+        b"Skills\n"
+        b"Java, Spring Boot, MySQL\n"
+    )
+
+    parsed = parse_resume_file(resume_path)
+    assert parsed.file_format == "txt"
+    assert parsed.candidate_name == "Shiva Komal"
+    assert "Java" in " ".join(parsed.sections.get("skills", []))
+
+
 def test_missing_resume_file_raises_parse_error(tmp_path: Path) -> None:
     with pytest.raises(ResumeParseError, match="not found"):
         parse_resume_file(tmp_path / "missing.pdf")

@@ -1,7 +1,7 @@
 # Project Status — AI Internship Hunting Agent
 
 Last Updated: 2026-12-15  
-Current Phase: **Phase 9 Complete (Awaiting User Approval for Phase 10)**
+Current Phase: **Phase 10 Complete**
 
 ---
 
@@ -19,7 +19,7 @@ Current Phase: **Phase 9 Complete (Awaiting User Approval for Phase 10)**
 | Phase 7 | Resume Evolution | **Completed** |
 | Phase 8 | Persistent storage and delivery | **Completed** |
 | Phase 9 | GitHub Actions deployment | **Completed** |
-| Phase 10 | End-to-end validation | Pending |
+| Phase 10 | End-to-end validation | **Completed** |
 
 ---
 
@@ -122,7 +122,20 @@ Current Phase: **Phase 9 Complete (Awaiting User Approval for Phase 10)**
 - [x] Configured workflow environment for live deployment (`MOCK_MODE=false`, `APP_ENV=production`, `JOB_HISTORY_BACKEND=github`, JSON logs) and passed required GitHub Secrets (`GEMINI_API_KEY`, `FIRECRAWL_API_KEY`, `GOOGLE_OAUTH_TOKEN_JSON`, `GMAIL_RECIPIENT_EMAIL`) plus automatic `GITHUB_TOKEN`/`GITHUB_REPOSITORY` and optional repository variables (`DELIVERY_ENABLED`, `GOOGLE_DRIVE_ROOT_FOLDER`, `GMAIL_MAX_RETRIES`, `GITHUB_HISTORY_BRANCH`, `JOBS_PER_REPORT`) only to the steps that need them.
 - [x] Added `tests/test_deployment_phase9.py` covering workflow YAML validity, cron/manual triggers, exact permissions, concurrency/no-cancel, timeouts, step ordering and exit-code propagation, failure annotations/native notifications, secret/PII hygiene, requirements/PyYAML availability, preflight accept/reject cases without secret leakage, live config validation offline, GitHub Contents history backend read/write with workflow env, sanitized diagnostics payload/artifact/CLI, and CLI run-output redaction.
 - [x] Added `PyYAML>=6.0,<7.0` to test dependencies and ignored local `diagnostics/` output; documented deployment architecture, secrets/variables, first manual run, log/artifact inspection, and troubleshooting in `README.md`, `docs/architecture.md`, and `docs/google-workspace-setup.md`.
-- [x] Verified full `pytest` suite (103/103 passed; 76 prior + 27 Phase 9 tests), `pip install --dry-run -r requirements.txt` resolution, and workflow YAML parsing/validation. Actual cloud execution in GitHub Actions remains a manual setup step because this workspace is not yet a git repository with a GitHub remote.
+- [x] Verified full `pytest` suite (103/103 passed; 76 prior + 27 Phase 9 tests), `pip install --dry-run -r requirements.txt` resolution, and workflow YAML parsing/validation. Actual cloud execution in GitHub Actions remains a manual setup step.
+
+---
+
+## Completed Tasks (Phase 10)
+
+- [x] Re-ran the complete automated suite from a clean tree: **170 passed** (166 pre-existing + 4 new regression tests for UTF-8 BOM tolerance). `python -m compileall -q app` also succeeds.
+- [x] Ran the full mock pipeline twice in an isolated temporary directory with local history: run 1 discovered 6 leads, deduplicated 5, verified 3, recommended 3, generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report (14 trends), with 0 validation failures, 0 delivery failures, and 0 errors; run 2 skipped all 3 previously delivered jobs, generated no resumes, made 0 Gemini calls, and delivered a no-new-match report.
+- [x] Validated CLI flows and exit codes: `--validate-config` (0), `--show-job-history` (0, PII-free counts), `--build-identity` (0), `--resume-file` (0; synthetic PII stripped; missing file → 3), `--learning-progress-file` (0; invalid confirmation → 4), and invalid configuration → 2.
+- [x] Validated security and failure handling offline: preflight accepts a structurally valid live environment without network calls and rejects missing/malformed sender, recipient, OAuth scopes, repository, token, and history backend; diagnostics output and run logs contain no API keys, tokens, or email addresses; delivery retry/partial/idempotency and history-redaction tests pass.
+- [x] Validated the workflow: YAML parses with only `schedule` + `workflow_dispatch`, `permissions: contents: write` only, serialized concurrency with no cancellation, bounded timeouts, and all third-party actions pinned to full commit SHAs verified against the upstream repositories.
+- [x] Hardened Windows input handling found during validation: UTF-8 BOM is now tolerated for the `.env` fallback parser, learning-progress JSON, and plain-text resumes (`utf-8-sig`), with regression tests.
+- [x] Confirmed repository hygiene: no tracked secrets, PDF/DOCX files, ignored credential files, or generated artifacts; `state/job_history.json` remains an empty baseline; validation introduced only the intentional BOM tests, source hardening, and documentation updates.
+- [x] Final Phase 10 verdict: **PASS** — the pipeline, delivery/history semantics, security controls, and CI workflow are validated offline and ready for a first live GitHub Actions run once repository secrets/variables and Google OAuth are configured.
 
 ---
 
@@ -142,6 +155,6 @@ See PRD Section 19:
 
 - `pip.exe` is blocked by Windows Application Control policy in this environment; `python -m pip` should be used instead.
 - `pydantic`, `pytest`, and (after Phase 9 test dependency addition) `PyYAML` are available locally in Python 3.11.7; Phase 2+ packages (`python-docx`, `reportlab`, `google-genai`, `firecrawl-py`, `google-api-python-client`, etc.) are listed in `requirements.txt` and the workflow installs them. Mock tests do not require Google packages because imports are lazy; live Drive/Gmail delivery requires them (`python -m pip install -r requirements.txt`).
-- Phase 9 workflow is implemented and offline-tested, but actual GitHub Actions execution still requires manual setup: initialize/push this workspace to a **private** GitHub repository, add required Actions secrets/variables in repository settings (see `README.md` and `docs/google-workspace-setup.md`), ensure Actions workflow permissions allow `contents: write` (or configure an unprotected `GITHUB_HISTORY_BRANCH`), then trigger **Actions → Internship Agent (Scheduled Run) → Run workflow**. `gh` CLI is unavailable and this directory currently has no `.git` repository or remote, so secrets/workflow cannot be configured or executed from this environment.
-- Phase 8 live delivery still requires manual Google Cloud OAuth setup and the GitHub secrets `GOOGLE_OAUTH_TOKEN_JSON` and `GMAIL_RECIPIENT_EMAIL` (preflight also requires `GEMINI_API_KEY` and `FIRECRAWL_API_KEY` for live runs); see `docs/google-workspace-setup.md`.
-- Phase 10 (end-to-end validation) has not been started; wait for explicit user approval.
+- Repository status: this project is initialized as a git repository with remote `origin` (`shivakomalmalyala06/AI-Internship-Hunting-Agent`) and the hardening commit `fbcd166` on `main`. Phase 10 validates the workflow and all code paths offline; the first live GitHub Actions run is still manual: add the required Actions secrets/variables (see `README.md` and `docs/google-workspace-setup.md`), confirm Actions workflow permissions allow `contents: write` (or set `GITHUB_HISTORY_BRANCH`), generate the Google OAuth token locally, then trigger **Actions → Internship Agent (Scheduled Run) → Run workflow**. Secrets cannot be configured from this workspace.
+- Phase 8 live delivery still requires manual Google Cloud OAuth setup and the GitHub secrets `GOOGLE_OAUTH_TOKEN_JSON` and `GMAIL_RECIPIENT_EMAIL` (plus the `GMAIL_SENDER_EMAIL` repository variable); preflight also requires `GEMINI_API_KEY` and `FIRECRAWL_API_KEY` for live runs. See `docs/google-workspace-setup.md`.
+- Known non-blocking nuance (validated, not fixed by design): if a run's Gmail step succeeds and Drive then fails, a later retry that still fails on Drive reports aggregate status `failed` rather than `partial`. Verified behavior: jobs stay `GENERATED` and retryable, the existing Gmail timestamp is preserved, exactly one email is ever sent, and the next successful Drive retry marks all jobs `REPORTED`. This is a status-label nuance only and does not lose data or duplicate delivery.

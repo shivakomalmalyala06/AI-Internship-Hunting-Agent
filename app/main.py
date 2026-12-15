@@ -168,7 +168,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.learning_progress_file:
         try:
             raw = json.loads(
-                Path(args.learning_progress_file).read_text(encoding="utf-8")
+                # utf-8-sig tolerates a BOM from Windows PowerShell/Notepad saves.
+                Path(args.learning_progress_file).read_text(encoding="utf-8-sig")
             )
             if isinstance(raw, dict):
                 raw = raw.get("progress", [])

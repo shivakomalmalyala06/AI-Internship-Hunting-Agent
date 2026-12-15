@@ -2,7 +2,8 @@
 
 A modular, cloud-ready Python agent that discovers software-development internships, verifies listings against official employer sources, evaluates eligibility and fit against a verified candidate profile, generates ATS-friendly PDF and DOCX resumes, prepares manual application guides, tracks skill gaps via Resume Evolution, and delivers reports through Gmail and Google Drive.
 
-> **Current Implementation Status**: **Phase 9 Complete** (production GitHub Actions deployment on Monday/Wednesday/Friday at 02:00 UTC plus manual `workflow_dispatch`, durable GitHub-hosted history, and sanitized run diagnostics). Phases 0–8 remain complete.  
+> **Current Implementation Status**: **Phase 10 Complete** (end-to-end validation: 170 passing tests, two-run mock pipeline, CLI failure-path checks, workflow/security audit, and UTF-8 BOM input hardening). Production GitHub Actions deployment is configured for Monday/Wednesday/Friday at 02:00 UTC plus manual `workflow_dispatch`, with durable GitHub-hosted history and sanitized run diagnostics. Phases 0–9 remain complete.
+>
 > **Safety & Automation Boundary**: Never auto-applies to internships, never sends recruiter messages, and never invents candidate facts. Resume Evolution never edits resumes/profiles and never advances learning progress without explicit user confirmation.
 
 ---
@@ -107,6 +108,8 @@ Run the test suite:
 ```powershell
 python -m pytest -v
 ```
+
+Phase 10 end-to-end validation (offline, no live Google/GitHub calls): `python -m pytest -q` reports **170 passed**. A two-run mock pipeline in an isolated output directory generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report, with 0 validation failures and 0 errors; the second run skipped all 3 delivered jobs, generated no resumes, and made 0 Gemini calls. CLI checks cover `--validate-config`, `--show-job-history`, `--build-identity`, `--resume-file`, and `--learning-progress-file` (exit codes 0/2/3/4). No test contacts Gmail, Drive, Gemini, Firecrawl, or GitHub.
 
 Record user-confirmed learning progress for Resume Evolution (a JSON list of `LearningProgress` updates; each item needs `user_confirmed_at`, and `Implemented`/`Demonstrated` also need evidence):
 
@@ -251,6 +254,8 @@ Variables*):
 | `JOBS_PER_REPORT` | `4` | Number of tailored roles per run (useful for a low-volume first live run) |
 
 ### First manual GitHub Actions run
+
+The workflow and all code paths are validated offline (Phase 10). The first live run remains a deliberate manual step:
 
 1. Create a **private** GitHub repository and push this project to the default branch (for example `main`), including `state/job_history.json`.
 2. Add the required repository secrets and any optional variables listed above.

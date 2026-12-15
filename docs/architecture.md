@@ -167,3 +167,30 @@ agent logic.
   the GitHub Contents backend against an in-memory fake transport, and assert diagnostics and
   CLI output contain no sentinel secrets or PII. No test contacts Gmail, Drive, Gemini,
   Firecrawl, or GitHub.
+
+## End-to-End Validation (Phase 10)
+
+Phase 10 validates the assembled system without contacting live services:
+
+- **Automated suite**: `python -m pytest -q` -> 170 passed, covering the end-to-end runner,
+  mocked Drive/Gmail delivery, partial-retry recovery, history merge/retention, redaction,
+  preflight, workflow parsing, and OAuth hardening.
+- **Two-run mock pipeline**: in an isolated output directory, run 1 produced 3 tailored
+  PDF + DOCX resume pairs, 3 application guides, an HTML/PDF report, a Resume Evolution
+  report, and 14 mock Drive uploads; run 2 skipped the 3 delivered jobs, generated no
+  resumes, made 0 Gemini calls, and delivered a no-new-match report. This confirms
+  discovery -> verification -> filtering -> matching -> evolution -> generation ->
+  reporting -> delivery -> history deduplication end to end.
+- **CLI and failure paths**: configuration validation (exit 0/2), job-history inspection,
+  identity/profile build, resume parsing with PII stripping (exit 3 for missing files),
+  and confirmed learning-progress import (exit 4 for invalid progress).
+- **Security/CI audit**: preflight and diagnostics are value-free; logs and history redact
+  secrets/PII; the workflow uses only `schedule`/`workflow_dispatch`, `contents: write`,
+  serialized concurrency, bounded timeouts, and full-SHA action pins; no credentials,
+  PDFs/DOCX, or generated artifacts are tracked.
+- **Windows input hardening**: `.env` fallback parsing, learning-progress JSON, and
+  plain-text resumes accept a UTF-8 BOM (`utf-8-sig`), so files saved by Windows
+  PowerShell or Notepad load correctly.
+
+The first live Google/GitHub run remains a manual operational step (secrets, OAuth consent,
+workflow permissions); no live API calls are made by the validation suite.
