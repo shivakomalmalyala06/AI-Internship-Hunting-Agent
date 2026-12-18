@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 5,
-  "updated_at": "2026-12-18T16:28:28.682856Z",
+  "revision": 6,
+  "updated_at": "2026-12-18T16:28:30.405767Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -15,7 +15,7 @@
       "employer_url": "https://in.jooble.org/jobs-java-internship/Bangalore",
       "apply_url": "https://in.jooble.org/jobs-java-internship/Bangalore",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "RECOMMENDED",
+      "processing_status": "GENERATED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-18T14:47:45.885300Z",
       "last_seen_at": "2026-12-18T16:27:31.966164Z",
@@ -23,15 +23,17 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-18T16:28:28.308870Z",
-      "last_report_id": "",
+      "updated_at": "2026-12-18T16:28:30.133943Z",
+      "last_report_id": "run_20261218T162730Z_1daaa29d",
       "report_count": 0,
       "seen_count": 2,
       "discovered_run_ids": [
         "run_20261218T144740Z_f6db8f21",
         "run_20261218T162730Z_1daaa29d"
       ],
-      "report_run_ids": [],
+      "report_run_ids": [
+        "run_20261218T162730Z_1daaa29d"
+      ],
       "resume_pdf_url": "",
       "resume_docx_url": "",
       "drive_folder_url": "",
