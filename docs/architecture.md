@@ -27,6 +27,30 @@
 | `app/notifications/` | Gmail HTML report & Drive link delivery | Phase 8 |
 | `app/deployment/` | CI preflight secret/config checks and sanitized diagnostics writer | Phase 9 |
 
+## Gemini Structured Output & Failure Handling
+
+- **Schema path**: `app/intelligence/gemini_schema.py` converts Pydantic's
+  `model_json_schema()` into a self-contained Gemini-compatible JSON Schema subset.
+  It inlines `$defs`/`$ref`, converts nullable `anyOf: [T, null]` to
+  `"type": [T, "null"]`, drops unsupported keywords (`additionalProperties`,
+  `additional_properties`, `default`, etc.), and preserves required fields, types,
+  enums, bounds, titles, and descriptions. The schema is sent via
+  `response_json_schema` in the SDK path and `generationConfig.responseJsonSchema`
+  in the REST fallback; the application still validates every response locally with
+  `JobAnalysisResult`.
+- **Permanent vs transient failures**: `GeminiClient` maps HTTP 400 schema/request
+  errors to non-retryable `IntelligenceSchemaError`/`IntelligenceAPIError`, and auth
+  errors (401/403) to non-retryable `IntelligenceAuthError`. Transient 408/429/5xx
+  and transport failures use bounded exponential-backoff retries; exhausted 429s
+  map to `IntelligenceQuotaError`. Malformed, empty, or schema-invalid responses
+  raise `IntelligenceResponseError` and never produce fabricated analysis.
+- **Diagnostics & redaction**: error details are normalized and bounded, and the
+  configured Gemini API key is scrubbed before messages reach logs, run history, or
+  CLI output. `app/agent/runner.py` records Gemini failures under explicit categories
+  (`intelligence_schema_error`, `intelligence_response_error`,
+  `intelligence_api_error`, `quota_exceeded`, `auth_error`) and the CLI exits
+  non-zero when run errors are recorded.
+
 ## Resume Evolution (Phase 7)
 
 `app/evolution/` is deliberately split into small, deterministic modules:
@@ -172,9 +196,14 @@ agent logic.
 
 Phase 10 validates the assembled system without contacting live services:
 
-- **Automated suite**: `python -m pytest -q` -> 196 passed, covering the end-to-end runner,
+- **Automated suite**: `python -m pytest -q` -> 212 passed, covering the end-to-end runner,
   mocked Drive/Gmail delivery, partial-retry recovery, history merge/retention, redaction,
-  preflight, workflow parsing, Firecrawl v2 contracts/error handling, and OAuth hardening.
+  preflight, workflow parsing, Firecrawl v2 contracts/error handling, OAuth hardening, and
+  Gemini structured-output schema compatibility/error handling.
+- **Gemini structured output**: the live client sends a sanitized Gemini-compatible JSON
+  Schema via `response_json_schema` (SDK and REST), never `additional_properties`; permanent
+  HTTP 400 schema errors are surfaced without retries, transient 429/5xx/transport errors
+  retry with bounded backoff, and malformed/empty responses raise without fake analysis.
 - **Firecrawl v2 discovery**: the live client uses the `firecrawl` v2 SDK (`Firecrawl.search` /
   `Firecrawl.scrape`) or the `/v2` REST fallback, never legacy v1 endpoints. HTTP 410 raises
   `DiscoveryEndpointRetiredError` without retry and is surfaced in run history and the job

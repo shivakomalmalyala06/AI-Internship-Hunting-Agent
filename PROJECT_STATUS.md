@@ -1,7 +1,7 @@
 # Project Status — AI Internship Hunting Agent
 
 Last Updated: 2026-12-18
-Current Phase: **Phase 10 Complete** (maintenance: Firecrawl v2 migration)
+Current Phase: **Phase 10 Complete** (maintenance: Firecrawl v2 migration, Gemini structured-output schema fix)
 
 ---
 
@@ -147,6 +147,16 @@ Current Phase: **Phase 10 Complete** (maintenance: Firecrawl v2 migration)
 - [x] Added typed discovery failures: HTTP 410 raises `DiscoveryEndpointRetiredError` with a diagnostic message and no retry; HTTP 401 maps to auth errors, 402/429 to quota errors, 5xx/transport failures to request errors, and malformed payloads to response errors instead of silently returning empty discovery. HTTP 403 scrape blocking remains `UNVERIFIED`; HTTP 403 search is an explicit error.
 - [x] Surfaced discovery failures in run history (`discovery_endpoint_retired`, `discovery_error`) and added last-run error count/categories to the job step summary. The CLI exits `1` when discovery errors are recorded.
 - [x] Expanded offline tests for v2 SDK/REST contracts, empty and malformed responses, HTTP 410 no-retry behavior, transient failures/retries, deduplication/normalization, call budgets, runner error history, and diagnostics summary. `python -m pytest -q` reports **196 passed**; `python -m compileall -q app`, `python -m pip check`, and the two-run mock E2E also pass.
+
+### Gemini Structured-Output Schema Fix (2026-12-18)
+
+- [x] Diagnosed live Gemini HTTP 400 `INVALID_ARGUMENT` failure: passing `JobAnalysisResult` as `response_schema` caused `google-genai` 1.75.0 to serialize `"additional_properties"` (and snake_case schema metadata) under `generationConfig.responseSchema`, which the Gemini API rejects.
+- [x] Added deterministic Gemini JSON Schema sanitizer (`app/intelligence/gemini_schema.py`): inlines `$defs`/`$ref`, converts nullable `anyOf: [T, null]` to `"type": [T, "null"]`, removes unsupported `additionalProperties`/`additional_properties`, `default`, and other unsupported keywords, and preserves required fields, types, enums, bounds, titles, and descriptions.
+- [x] Wired the sanitized schema through `response_json_schema` in the SDK path and `generationConfig.responseJsonSchema` in the REST fallback, keeping `responseMimeType="application/json"`, `temperature=0.1`, model configuration, non-PII prompt, and per-run call budgets unchanged.
+- [x] Added typed Gemini failures (`IntelligenceAPIError`, `IntelligenceSchemaError`, `IntelligenceResponseError`): permanent HTTP 400 schema/request failures are non-retryable with safe diagnostics, auth failures remain non-retryable, transient 408/429/5xx/transport failures use bounded exponential-backoff retries, 429 exhaustion maps to `IntelligenceQuotaError`, malformed/empty/invalid-schema responses raise without fabricating analyses, and API keys are scrubbed from error details.
+- [x] Surfaced Gemini failures in runner error history/logging under explicit categories (`intelligence_schema_error`, `intelligence_response_error`, `intelligence_api_error`, `quota_exceeded`, `auth_error`); CLI exits non-zero on recorded errors.
+- [x] Added `tests/test_gemini_structured_output.py` covering Gemini schema compatibility/absence of unsupported fields, required/type/description/bounds preservation, SDK and REST valid structured outputs, malformed/empty/invalid payloads, permanent 400 no-retry, non-schema 400 handling, transient 5xx/429 retries and exhaustion, auth no-retry, secret redaction, and runner failure recording without generated fake resumes.
+- [x] Verified offline: `python -m pytest -q` reports **212 passed**; `python -m compileall -q app`, `python -m pip check`, `git diff --check`, and the two-run mock E2E pipeline pass. Updated `README.md`, `docs/architecture.md`, and `PROJECT_STATUS.md`.
 
 ---
 

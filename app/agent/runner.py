@@ -44,8 +44,13 @@ from app.evolution.report import (
     load_latest_evolution_report,
     write_evolution_report,
 )
-from app.intelligence.base import IntelligenceQuotaError, LLMClient
-from app.intelligence.gemini_client import GeminiClient, IntelligenceAuthError
+from app.intelligence.base import (
+    IntelligenceAuthError,
+    IntelligenceError,
+    IntelligenceQuotaError,
+    LLMClient,
+)
+from app.intelligence.gemini_client import GeminiClient
 from app.intelligence.mock_gemini import MockGeminiClient
 from app.matching.filters import filter_jobs
 from app.matching.scorer import rank_matches, score_job_match
@@ -537,6 +542,20 @@ def run_agent(
             "failed",
             error_category="auth_error",
             message=str(exc),
+        )
+    except IntelligenceError as exc:
+        category = getattr(exc, "category", "intelligence_error")
+        message = str(exc)
+        ctx.record_error(stage="pipeline", category=category, message=message)
+        rejection_reasons.append(
+            redact_pii_text(f"Gemini analysis failed: {message}", redaction_terms)
+        )
+        log_stage(
+            logger,
+            "pipeline",
+            "failed",
+            error_category=category,
+            message=message,
         )
     except DiscoveryEndpointRetiredError as exc:
         ctx.record_error(
