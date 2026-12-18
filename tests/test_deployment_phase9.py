@@ -274,11 +274,13 @@ def test_workflow_contains_no_hardcoded_secrets_or_pii() -> None:
 def test_requirements_and_install_command_are_safe_and_pyyaml_available() -> None:
     requirements = REQUIREMENTS_PATH.read_text(encoding="utf-8")
     assert "PyYAML>=6.0,<7.0" in requirements
+    assert "firecrawl>=4.63,<5.0" in requirements
+    assert "firecrawl-py" not in requirements
     for dependency in (
         "pydantic",
         "python-dotenv",
         "google-genai",
-        "firecrawl-py",
+        "firecrawl",
         "python-docx",
         "reportlab",
         "pypdf",

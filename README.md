@@ -109,7 +109,7 @@ Run the test suite:
 python -m pytest -v
 ```
 
-Phase 10 end-to-end validation (offline, no live Google/GitHub calls): `python -m pytest -q` reports **170 passed**. A two-run mock pipeline in an isolated output directory generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report, with 0 validation failures and 0 errors; the second run skipped all 3 delivered jobs, generated no resumes, and made 0 Gemini calls. CLI checks cover `--validate-config`, `--show-job-history`, `--build-identity`, `--resume-file`, and `--learning-progress-file` (exit codes 0/2/3/4). No test contacts Gmail, Drive, Gemini, Firecrawl, or GitHub.
+Phase 10 end-to-end validation (offline, no live Google/GitHub calls): `python -m pytest -q` reports **196 passed**. A two-run mock pipeline in an isolated output directory generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report, with 0 validation failures and 0 errors; the second run skipped all 3 delivered jobs, generated no resumes, and made 0 Gemini calls. CLI checks cover `--validate-config`, `--show-job-history`, `--build-identity`, `--resume-file`, and `--learning-progress-file` (exit codes 0/2/3/4). No test contacts Gmail, Drive, Gemini, Firecrawl, or GitHub. Live discovery uses the Firecrawl v2 SDK/API (`firecrawl>=4.63,<5.0`) with a `/v2` REST fallback; the retired v1 `FirecrawlApp`/`scrape_url` integration has been removed, and HTTP 410 failures are reported without retrying.
 
 Record user-confirmed learning progress for Resume Evolution (a JSON list of `LearningProgress` updates; each item needs `user_confirmed_at`, and `Implemented`/`Demonstrated` also need evidence):
 

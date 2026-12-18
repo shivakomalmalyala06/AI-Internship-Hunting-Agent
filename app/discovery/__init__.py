@@ -1,7 +1,14 @@
 """Discovery package: query builder, normalization, verification, and Firecrawl clients."""
 
 from app.discovery.base import DiscoveryClient, DiscoveryQuotaError
-from app.discovery.firecrawl_client import DiscoveryAuthError, FirecrawlClient
+from app.discovery.firecrawl_client import (
+    DiscoveryAuthError,
+    DiscoveryEndpointRetiredError,
+    DiscoveryError,
+    DiscoveryRequestError,
+    DiscoveryResponseError,
+    FirecrawlClient,
+)
 from app.discovery.mock_firecrawl import MockFirecrawlClient
 from app.discovery.normalizer import (
     DeduplicationResult,
@@ -16,8 +23,12 @@ __all__ = [
     "DeduplicationResult",
     "DiscoveryAuthError",
     "DiscoveryClient",
+    "DiscoveryEndpointRetiredError",
+    "DiscoveryError",
     "DiscoveryQuery",
     "DiscoveryQuotaError",
+    "DiscoveryRequestError",
+    "DiscoveryResponseError",
     "FirecrawlClient",
     "MockFirecrawlClient",
     "VerificationBatchResult",

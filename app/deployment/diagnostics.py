@@ -169,7 +169,10 @@ def _safe_history_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     }
     last_run = summary.get("last_run")
     if isinstance(last_run, Mapping):
-        errors = last_run.get("errors") or []
+        raw_error_count = last_run.get("error_count")
+        if raw_error_count is None:
+            errors = last_run.get("errors") or []
+            raw_error_count = len(errors) if isinstance(errors, list) else 0
         safe["last_run"] = {
             "run_id": str(last_run.get("run_id", "")),
             "started_at": str(last_run.get("started_at", "")),
@@ -181,7 +184,7 @@ def _safe_history_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
             "history_skipped_count": int(last_run.get("history_skipped_count", 0) or 0),
             "quota_status": last_run.get("quota_status"),
             "delivery_status": last_run.get("delivery_status"),
-            "error_count": len(errors) if isinstance(errors, list) else 0,
+            "error_count": int(raw_error_count or 0),
             "error_categories": [
                 str(category)
                 for category in (last_run.get("error_categories") or [])
@@ -266,6 +269,17 @@ def render_step_summary(payload: Mapping[str, Any]) -> str:
                     f"recommended=`{last_run.get('recommended_count')}`, "
                     f"reported=`{last_run.get('reported_count')}`"
                 )
+                error_count = int(last_run.get("error_count", 0) or 0)
+                categories = ", ".join(
+                    str(category)
+                    for category in (last_run.get("error_categories") or [])
+                    if str(category).strip()
+                )
+                if error_count or categories:
+                    lines.append(
+                        f"- Last run errors: `{error_count}` "
+                        f"(categories: `{categories or 'uncategorized'}`)"
+                    )
     history_error = str(payload.get("history_error", "") or "")
     if history_error:
         lines.append(f"- History diagnostics note: {history_error}")

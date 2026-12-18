@@ -26,7 +26,12 @@ from app.database.models import (
     RunRecord,
 )
 from app.discovery.base import DiscoveryClient, DiscoveryQuotaError
-from app.discovery.firecrawl_client import DiscoveryAuthError, FirecrawlClient
+from app.discovery.firecrawl_client import (
+    DiscoveryAuthError,
+    DiscoveryEndpointRetiredError,
+    DiscoveryError,
+    FirecrawlClient,
+)
 from app.discovery.mock_firecrawl import DEFAULT_SAMPLE_JOBS_PATH, MockFirecrawlClient
 from app.discovery.normalizer import compute_job_fingerprint, normalize_and_deduplicate
 from app.discovery.queries import build_discovery_queries
@@ -531,6 +536,34 @@ def run_agent(
             "pipeline",
             "failed",
             error_category="auth_error",
+            message=str(exc),
+        )
+    except DiscoveryEndpointRetiredError as exc:
+        ctx.record_error(
+            stage="pipeline",
+            category="discovery_endpoint_retired",
+            message=str(exc),
+        )
+        rejection_reasons.append(
+            redact_pii_text(f"Discovery endpoint retired: {exc}", redaction_terms)
+        )
+        log_stage(
+            logger,
+            "pipeline",
+            "failed",
+            error_category="discovery_endpoint_retired",
+            message=str(exc),
+        )
+    except DiscoveryError as exc:
+        ctx.record_error(stage="pipeline", category="discovery_error", message=str(exc))
+        rejection_reasons.append(
+            redact_pii_text(f"Discovery failed: {exc}", redaction_terms)
+        )
+        log_stage(
+            logger,
+            "pipeline",
+            "failed",
+            error_category="discovery_error",
             message=str(exc),
         )
     finally:

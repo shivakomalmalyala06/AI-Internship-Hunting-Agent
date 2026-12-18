@@ -1,7 +1,7 @@
 # Project Status — AI Internship Hunting Agent
 
-Last Updated: 2026-12-15  
-Current Phase: **Phase 10 Complete**
+Last Updated: 2026-12-18
+Current Phase: **Phase 10 Complete** (maintenance: Firecrawl v2 migration)
 
 ---
 
@@ -139,6 +139,17 @@ Current Phase: **Phase 10 Complete**
 
 ---
 
+## Maintenance Updates
+
+### Firecrawl v2 Migration (2026-12-18)
+
+- [x] Upgraded `requirements.txt` from `firecrawl-py>=1.0,<2.0` to `firecrawl>=4.63,<5.0` and migrated `app/discovery/firecrawl_client.py` from the retired v1 SDK/API (`FirecrawlApp`, `scrape_url`, `/v1`) to the supported v2 SDK (`Firecrawl.search` / `Firecrawl.scrape`) and `/v2` REST fallback (`/v2/search`, `/v2/scrape`).
+- [x] Added typed discovery failures: HTTP 410 raises `DiscoveryEndpointRetiredError` with a diagnostic message and no retry; HTTP 401 maps to auth errors, 402/429 to quota errors, 5xx/transport failures to request errors, and malformed payloads to response errors instead of silently returning empty discovery. HTTP 403 scrape blocking remains `UNVERIFIED`; HTTP 403 search is an explicit error.
+- [x] Surfaced discovery failures in run history (`discovery_endpoint_retired`, `discovery_error`) and added last-run error count/categories to the job step summary. The CLI exits `1` when discovery errors are recorded.
+- [x] Expanded offline tests for v2 SDK/REST contracts, empty and malformed responses, HTTP 410 no-retry behavior, transient failures/retries, deduplication/normalization, call budgets, runner error history, and diagnostics summary. `python -m pytest -q` reports **196 passed**; `python -m compileall -q app`, `python -m pip check`, and the two-run mock E2E also pass.
+
+---
+
 ## Open Decisions to Confirm Before / During Upcoming Phases
 
 See PRD Section 19:
@@ -154,7 +165,7 @@ See PRD Section 19:
 ## Blockers / Environment Notes
 
 - `pip.exe` is blocked by Windows Application Control policy in this environment; `python -m pip` should be used instead.
-- `pydantic`, `pytest`, and (after Phase 9 test dependency addition) `PyYAML` are available locally in Python 3.11.7; Phase 2+ packages (`python-docx`, `reportlab`, `google-genai`, `firecrawl-py`, `google-api-python-client`, etc.) are listed in `requirements.txt` and the workflow installs them. Mock tests do not require Google packages because imports are lazy; live Drive/Gmail delivery requires them (`python -m pip install -r requirements.txt`).
+- `pydantic`, `pytest`, and (after Phase 9 test dependency addition) `PyYAML` are available locally in Python 3.11.7; Phase 2+ packages (`python-docx`, `reportlab`, `google-genai`, `firecrawl`, `google-api-python-client`, etc.) are listed in `requirements.txt` and the workflow installs them (local environment verified with `firecrawl 4.63.0`). Mock tests do not require Google packages because imports are lazy; live Drive/Gmail delivery requires them (`python -m pip install -r requirements.txt`).
 - Repository status: this project is initialized as a git repository with remote `origin` (`shivakomalmalyala06/AI-Internship-Hunting-Agent`) and the hardening commit `fbcd166` on `main`. Phase 10 validates the workflow and all code paths offline; the first live GitHub Actions run is still manual: add the required Actions secrets/variables (see `README.md` and `docs/google-workspace-setup.md`), confirm Actions workflow permissions allow `contents: write` (or set `GITHUB_HISTORY_BRANCH`), generate the Google OAuth token locally, then trigger **Actions → Internship Agent (Scheduled Run) → Run workflow**. Secrets cannot be configured from this workspace.
 - Phase 8 live delivery still requires manual Google Cloud OAuth setup and the GitHub secrets `GOOGLE_OAUTH_TOKEN_JSON` and `GMAIL_RECIPIENT_EMAIL` (plus the `GMAIL_SENDER_EMAIL` repository variable); preflight also requires `GEMINI_API_KEY` and `FIRECRAWL_API_KEY` for live runs. See `docs/google-workspace-setup.md`.
 - Known non-blocking nuance (validated, not fixed by design): if a run's Gmail step succeeds and Drive then fails, a later retry that still fails on Drive reports aggregate status `failed` rather than `partial`. Verified behavior: jobs stay `GENERATED` and retryable, the existing Gmail timestamp is preserved, exactly one email is ever sent, and the next successful Drive retry marks all jobs `REPORTED`. This is a status-label nuance only and does not lose data or duplicate delivery.

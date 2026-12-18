@@ -1,4 +1,4 @@
-"""Live Firecrawl client with quota guards, SDK/REST support, and safe error handling."""
+"""Live Firecrawl client (API v2) with quota guards, SDK/REST support, and safe error handling."""
 
 from __future__ import annotations
 
@@ -14,13 +14,41 @@ from app.database.models import DiscoveredJobRaw, VerificationStatus, VerifiedPa
 from app.discovery.base import DiscoveryQuotaError
 from app.discovery.normalizer import canonicalize_url
 
-FIRECRAWL_API_BASE = "https://api.firecrawl.dev/v1"
+# Firecrawl retired the legacy v1 endpoints on 2026-12-10; the client targets v2.
+FIRECRAWL_API_BASE = "https://api.firecrawl.dev/v2"
 
 HttpPostFn = Callable[[str, dict[str, Any], dict[str, str], int], tuple[int, dict[str, Any]]]
 
+_SEARCH_ITEM_FIELDS = ("url", "title", "description", "markdown", "metadata")
 
-class DiscoveryAuthError(RuntimeError):
+
+class DiscoveryError(RuntimeError):
+    """Base class for live Firecrawl discovery failures that must be reported."""
+
+
+class DiscoveryAuthError(DiscoveryError):
     """Raised when Firecrawl authentication fails (HTTP 401)."""
+
+
+class DiscoveryEndpointRetiredError(DiscoveryError):
+    """Raised when Firecrawl reports HTTP 410 for a permanently retired endpoint.
+
+    Retired endpoints must not be retried; callers should surface this error in
+    the run summary so the integration can be migrated.
+    """
+
+    def __init__(self, message: str, *, endpoint: str = "", status_code: int = 410) -> None:
+        super().__init__(message)
+        self.endpoint = endpoint
+        self.status_code = status_code
+
+
+class DiscoveryRequestError(DiscoveryError):
+    """Raised for non-retired Firecrawl HTTP/transport failures (e.g. 5xx, timeouts)."""
+
+
+class DiscoveryResponseError(DiscoveryError):
+    """Raised when Firecrawl returns a malformed or unexpected success payload."""
 
 
 def _default_http_post(
@@ -34,7 +62,14 @@ def _default_http_post(
     try:
         with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
             raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw) if raw else {}
+            if not raw:
+                return resp.status, {}
+            try:
+                return resp.status, json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise DiscoveryResponseError(
+                    "Firecrawl returned a malformed (non-JSON) HTTP response"
+                ) from exc
     except urllib.error.HTTPError as exc:
         raw_err = exc.read().decode("utf-8", errors="replace")
         try:
@@ -44,8 +79,200 @@ def _default_http_post(
         return exc.code, parsed
 
 
+def _extract_error_detail(data: Any) -> str:
+    if isinstance(data, dict):
+        for key in ("error", "details", "message"):
+            value = data.get(key)
+            if value:
+                return str(value)
+        return ""
+    if data is None:
+        return ""
+    return str(data)
+
+
+def _first_value(obj: Any, *names: str) -> Any:
+    """Read the first non-None field from a mapping or an SDK response object."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        for name in names:
+            if name in obj and obj[name] is not None:
+                return obj[name]
+        return None
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _coerce_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sdk_error_status(exc: Exception) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response = getattr(exc, "response", None)
+    code = getattr(response, "status_code", None)
+    return code if isinstance(code, int) else None
+
+
+def _is_firecrawl_sdk_error(exc: Exception) -> bool:
+    try:
+        from firecrawl import FirecrawlError  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    return isinstance(exc, FirecrawlError)
+
+
+def _is_transport_error(exc: Exception) -> bool:
+    try:
+        import requests
+    except ImportError:  # pragma: no cover - requests ships with the SDK
+        return False
+    return isinstance(exc, requests.RequestException)
+
+
+def _blocked_response(status: int, detail: str = "") -> dict[str, Any]:
+    return {"_blocked": True, "status": status, "detail": detail}
+
+
+def _extract_search_items(
+    response: Any,
+    scrub: Callable[[Any], str] | None = None,
+) -> list[Any]:
+    """Extract v2 web search results from an SDK SearchData object or REST payload."""
+    clean = scrub or (lambda value: " ".join(str(value or "").split())[:250])
+    if response is None:
+        raise DiscoveryResponseError("Firecrawl search returned an empty response payload")
+    if isinstance(response, dict):
+        if response.get("success") is False:
+            detail = clean(response.get("error") or "unknown")
+            raise DiscoveryResponseError(f"Firecrawl search reported failure: {detail}")
+        payload = response.get("data", response)
+        if not isinstance(payload, dict):
+            raise DiscoveryResponseError("Firecrawl search returned a malformed 'data' payload")
+        if "web" not in payload:
+            raise DiscoveryResponseError(
+                "Firecrawl search response is missing the 'web' results list"
+            )
+        items = payload.get("web")
+    elif isinstance(response, (str, bytes, list, tuple, int, float, bool)):
+        raise DiscoveryResponseError("Firecrawl search returned an unexpected response type")
+    else:
+        if not hasattr(response, "web"):
+            raise DiscoveryResponseError(
+                "Firecrawl search response is missing the 'web' results list"
+            )
+        items = response.web
+    if items is None:
+        raise DiscoveryResponseError(
+            "Firecrawl search response is missing the 'web' results list"
+        )
+    if not isinstance(items, (list, tuple)):
+        raise DiscoveryResponseError("Firecrawl search 'web' results must be a list")
+    return list(items)
+
+
+_DOCUMENT_MARKERS = (
+    "markdown",
+    "content",
+    "html",
+    "rawHtml",
+    "metadata",
+    "links",
+    "screenshot",
+    "json",
+    "url",
+    "title",
+)
+
+
+def _extract_scrape_document(
+    response: Any,
+    scrub: Callable[[Any], str] | None = None,
+) -> Any:
+    """Extract the v2 scrape document from an SDK Document object or REST payload."""
+    clean = scrub or (lambda value: " ".join(str(value or "").split())[:250])
+    if response is None:
+        raise DiscoveryResponseError("Firecrawl scrape returned an empty response payload")
+    if isinstance(response, dict):
+        if response.get("success") is False:
+            detail = clean(response.get("error") or "unknown")
+            raise DiscoveryResponseError(f"Firecrawl scrape reported failure: {detail}")
+        data = response.get("data", response)
+        if not isinstance(data, dict):
+            raise DiscoveryResponseError("Firecrawl scrape returned a malformed 'data' payload")
+        if not any(key in data for key in _DOCUMENT_MARKERS):
+            raise DiscoveryResponseError(
+                "Firecrawl scrape response is missing document content/metadata fields"
+            )
+        return data
+    if isinstance(response, (str, bytes, list, tuple, int, float, bool)):
+        raise DiscoveryResponseError("Firecrawl scrape returned an unexpected response type")
+    if not any(
+        getattr(response, marker, None) is not None for marker in _DOCUMENT_MARKERS
+    ):
+        raise DiscoveryResponseError(
+            "Firecrawl scrape response is missing document content/metadata fields"
+        )
+    return response
+
+
+def _parse_search_item(item: Any, discovered_at: datetime) -> DiscoveredJobRaw:
+    """Convert one Firecrawl v2 web result into the existing DiscoveredJobRaw contract."""
+    if not isinstance(item, dict) and not any(
+        hasattr(item, field) for field in _SEARCH_ITEM_FIELDS
+    ):
+        raise DiscoveryResponseError("Firecrawl search returned a malformed web result entry")
+
+    metadata = _first_value(item, "metadata")
+    url = str(_first_value(item, "url") or "").strip()
+    if not url:
+        url = str(_first_value(metadata, "source_url", "sourceURL") or "").strip()
+    if not url:
+        raise DiscoveryResponseError("Firecrawl search returned a web result without a URL")
+
+    title = str(
+        _first_value(item, "title")
+        or _first_value(metadata, "title", "og_title", "ogTitle")
+        or "Unknown Role"
+    ).strip()
+    markdown = _first_value(item, "markdown")
+    description = _first_value(item, "description")
+    raw_text = str(markdown or description or "").strip()
+    company = str(
+        _first_value(item, "company")
+        or _first_value(metadata, "og_site_name", "ogSiteName")
+        or "Unknown"
+    ).strip()
+    location = str(_first_value(item, "location") or "Unknown").strip()
+
+    return DiscoveredJobRaw(
+        source_url=url,
+        title=title,
+        company=company,
+        location=location,
+        work_mode=str(_first_value(item, "work_mode") or "Unknown"),
+        stipend_text=str(_first_value(item, "stipend") or "Not stated"),
+        duration_text=str(_first_value(item, "duration") or "Not stated"),
+        employer_url=str(_first_value(item, "employer_url") or url),
+        apply_url=str(_first_value(item, "apply_url") or url),
+        raw_text=raw_text or title,
+        discovered_at=discovered_at,
+    )
+
+
 class FirecrawlClient:
-    """Firecrawl discovery & verification client implementing DiscoveryClient."""
+    """Firecrawl v2 discovery & verification client implementing DiscoveryClient."""
 
     def __init__(
         self,
@@ -77,41 +304,136 @@ class FirecrawlClient:
             )
         self._calls_used += 1
 
+    def _scrub(self, text: Any) -> str:
+        """Normalize untrusted error text, strip the live API key, and bound length."""
+        cleaned = " ".join(str(text or "").split())
+        if self._api_key:
+            cleaned = cleaned.replace(self._api_key, "[REDACTED]")
+        return cleaned[:300]
+
     def _resolve_sdk_client(self) -> Any:
         if self._sdk_client is not None:
             return self._sdk_client
         if self._http_post is not None:
             return None
         try:
-            from firecrawl import FirecrawlApp  # type: ignore[import-not-found]
-
-            self._sdk_client = FirecrawlApp(api_key=self._api_key)
-            return self._sdk_client
+            # firecrawl>=4 exposes the v2 client as `Firecrawl`; never fall back
+            # to the retired v1 `FirecrawlApp` integration.
+            from firecrawl import Firecrawl  # type: ignore[import-not-found]
         except ImportError:
             return None
+        # Keep the SDK default transient retry policy (max_retries=3). HTTP 410
+        # responses are mapped to DiscoveryEndpointRetiredError and never retried.
+        self._sdk_client = Firecrawl(
+            api_key=self._api_key,
+            timeout=self._timeout_seconds,
+        )
+        return self._sdk_client
 
-    def _post(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _raise_for_endpoint_status(
+        self, endpoint: str, status: int, raw_detail: str = ""
+    ) -> None:
+        if status == 410:
+            detail = self._scrub(raw_detail)
+            suffix = f" Server detail: {detail}" if detail else ""
+            raise DiscoveryEndpointRetiredError(
+                f"Firecrawl endpoint {endpoint} is permanently retired (HTTP 410); "
+                f"do not retry. Verify the Firecrawl SDK/API version and update the "
+                f"integration to a supported endpoint.{suffix}",
+                endpoint=endpoint,
+                status_code=410,
+            )
+        if status == 401:
+            raise DiscoveryAuthError("Firecrawl rejected API key (HTTP 401)")
+        if status in (402, 429):
+            raise DiscoveryQuotaError(f"Firecrawl quota/rate limit exceeded (HTTP {status})")
+        detail = self._scrub(raw_detail)
+        suffix = f": {detail}" if detail else ""
+        raise DiscoveryRequestError(
+            f"Firecrawl request to {endpoint} failed (HTTP {status}){suffix}"
+        )
+
+    def _post(self, endpoint: str, payload: dict[str, Any]) -> Any:
         post_fn = self._http_post or _default_http_post
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        status, data = post_fn(
-            f"{FIRECRAWL_API_BASE}{endpoint}",
-            payload,
-            headers,
-            self._timeout_seconds,
-        )
-        if status == 401:
-            raise DiscoveryAuthError("Firecrawl rejected API key (HTTP 401)")
-        if status in (402, 429):
-            raise DiscoveryQuotaError(f"Firecrawl quota/rate limit exceeded (HTTP {status})")
+        try:
+            status, data = post_fn(
+                f"{FIRECRAWL_API_BASE}{endpoint}",
+                payload,
+                headers,
+                self._timeout_seconds,
+            )
+        except DiscoveryError:
+            raise
+        except json.JSONDecodeError as exc:
+            raise DiscoveryResponseError(
+                f"Firecrawl request to {endpoint} returned a malformed JSON payload"
+            ) from exc
+        except Exception as exc:
+            if _is_transport_error(exc) or isinstance(exc, (TimeoutError, OSError)):
+                detail = self._scrub(str(exc))
+                raise DiscoveryRequestError(
+                    f"Firecrawl request to {endpoint} failed "
+                    f"({type(exc).__name__}): {detail or 'transport error'}"
+                ) from exc
+            detail = self._scrub(str(exc))
+            raise DiscoveryRequestError(
+                f"Firecrawl request to {endpoint} failed "
+                f"({type(exc).__name__}): {detail or 'unexpected error'}"
+            ) from exc
+        if isinstance(status, bool) or not isinstance(status, int):
+            raise DiscoveryResponseError(
+                f"Firecrawl request to {endpoint} returned an invalid HTTP status"
+            )
         if status == 403:
-            return {"_blocked": True, "status": 403, "data": data}
+            return _blocked_response(status, self._scrub(_extract_error_detail(data)))
         if status >= 400:
-            raise RuntimeError(f"Firecrawl request failed (HTTP {status}): {data.get('error', 'unknown')}")
+            self._raise_for_endpoint_status(
+                endpoint, status, _extract_error_detail(data)
+            )
+        if not isinstance(data, dict):
+            raise DiscoveryResponseError(
+                f"Firecrawl request to {endpoint} returned a malformed JSON payload"
+            )
+        if data.get("success") is False:
+            detail = self._scrub(_extract_error_detail(data))
+            raise DiscoveryResponseError(
+                f"Firecrawl request to {endpoint} reported failure: {detail or 'unknown'}"
+            )
         return data
+
+    def _call_sdk(
+        self,
+        sdk: Any,
+        endpoint: str,
+        call: Callable[[Any], Any],
+        *,
+        allow_blocked: bool = False,
+    ) -> Any:
+        try:
+            return call(sdk)
+        except Exception as exc:
+            if isinstance(exc, (DiscoveryError, DiscoveryQuotaError)):
+                raise
+            status = _sdk_error_status(exc)
+            if status is not None:
+                if status == 403 and allow_blocked:
+                    return _blocked_response(status, self._scrub(str(exc)))
+                self._raise_for_endpoint_status(endpoint, status, str(exc))
+            if _is_firecrawl_sdk_error(exc):
+                detail = self._scrub(str(exc))
+                raise DiscoveryRequestError(
+                    f"Firecrawl request to {endpoint} failed: {detail or 'unknown error'}"
+                ) from exc
+            detail = self._scrub(str(exc))
+            raise DiscoveryRequestError(
+                f"Firecrawl request to {endpoint} failed "
+                f"({type(exc).__name__}): {detail or 'unexpected error'}"
+            ) from exc
 
     def search_internships(
         self,
@@ -119,7 +441,7 @@ class FirecrawlClient:
         locations: list[str],
         limit: int = 10,
     ) -> list[DiscoveredJobRaw]:
-        """Search Firecrawl for internship listings matching roles and locations."""
+        """Search Firecrawl v2 for internship listings matching roles and locations."""
         self._consume_call()
         role_clause = " OR ".join(f'"{r}"' for r in roles[:3]) if roles else '"Java Intern"'
         loc_clause = " OR ".join(f'"{loc}"' for loc in locations[:3]) if locations else "India"
@@ -127,8 +449,11 @@ class FirecrawlClient:
 
         sdk = self._resolve_sdk_client()
         if sdk is not None:
-            response = sdk.search(query, params={"limit": limit})
-            items = response.get("data", []) if isinstance(response, dict) else list(response or [])
+            response = self._call_sdk(
+                sdk,
+                "/search",
+                lambda client: client.search(query, limit=limit),
+            )
         else:
             response = self._post(
                 "/search",
@@ -138,54 +463,43 @@ class FirecrawlClient:
                     "scrapeOptions": {"formats": ["markdown"]},
                 },
             )
-            items = response.get("data", [])
-
-        now = datetime.now(timezone.utc)
-        results: list[DiscoveredJobRaw] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-            url = str(item.get("url") or metadata.get("sourceURL") or "").strip()
-            if not url:
-                continue
-            title = str(item.get("title") or metadata.get("title") or "Unknown Role").strip()
-            raw_text = str(item.get("markdown") or item.get("description") or "").strip()
-            company = str(item.get("company") or metadata.get("ogSiteName") or "Unknown").strip()
-            location = str(item.get("location") or "Unknown").strip()
-            results.append(
-                DiscoveredJobRaw(
-                    source_url=url,
-                    title=title,
-                    company=company,
-                    location=location,
-                    work_mode=str(item.get("work_mode") or "Unknown"),
-                    stipend_text=str(item.get("stipend") or "Not stated"),
-                    duration_text=str(item.get("duration") or "Not stated"),
-                    employer_url=str(item.get("employer_url") or url),
-                    apply_url=str(item.get("apply_url") or url),
-                    raw_text=raw_text or title,
-                    discovered_at=now,
-                )
+        if isinstance(response, dict) and response.get("_blocked"):
+            detail = self._scrub(response.get("detail"))
+            suffix = f": {detail}" if detail else ""
+            raise DiscoveryRequestError(
+                f"Firecrawl search denied access (HTTP {response.get('status', 403)}){suffix}"
             )
+
+        items = _extract_search_items(response, self._scrub)
+        now = datetime.now(timezone.utc)
+        results = [_parse_search_item(item, now) for item in items]
         return results
 
     def verify_employer_page(self, url: str) -> VerifiedPageResult:
-        """Scrape an employer URL and classify verification state conservatively."""
+        """Scrape an employer URL via Firecrawl v2 and classify verification conservatively."""
         self._consume_call()
         target_url = canonicalize_url(url) or url
         checked_at = datetime.now(timezone.utc)
 
         sdk = self._resolve_sdk_client()
         if sdk is not None:
-            response = sdk.scrape_url(target_url, params={"formats": ["markdown"]})
+            response = self._call_sdk(
+                sdk,
+                "/scrape",
+                lambda client: client.scrape(
+                    target_url,
+                    formats=["markdown"],
+                    only_main_content=True,
+                ),
+                allow_blocked=True,
+            )
         else:
             response = self._post(
                 "/scrape",
                 {"url": target_url, "formats": ["markdown"], "onlyMainContent": True},
             )
 
-        if response.get("_blocked"):
+        if isinstance(response, dict) and response.get("_blocked"):
             return VerifiedPageResult(
                 url=target_url,
                 status=VerificationStatus.UNVERIFIED,
@@ -196,10 +510,12 @@ class FirecrawlClient:
                 checked_at=checked_at,
             )
 
-        data = response.get("data", response) if isinstance(response, dict) else {}
-        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-        status_code = metadata.get("statusCode")
-        markdown = str(data.get("markdown") or data.get("content") or "").strip()
+        data = _extract_scrape_document(response, self._scrub)
+        metadata = _first_value(data, "metadata")
+        status_code = _coerce_int(_first_value(metadata, "status_code", "statusCode"))
+        markdown = str(
+            _first_value(data, "markdown") or _first_value(data, "content") or ""
+        ).strip()
 
         if status_code in (401, 403, 404, 410):
             status = (

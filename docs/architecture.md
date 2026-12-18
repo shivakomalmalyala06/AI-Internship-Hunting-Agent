@@ -172,9 +172,13 @@ agent logic.
 
 Phase 10 validates the assembled system without contacting live services:
 
-- **Automated suite**: `python -m pytest -q` -> 170 passed, covering the end-to-end runner,
+- **Automated suite**: `python -m pytest -q` -> 196 passed, covering the end-to-end runner,
   mocked Drive/Gmail delivery, partial-retry recovery, history merge/retention, redaction,
-  preflight, workflow parsing, and OAuth hardening.
+  preflight, workflow parsing, Firecrawl v2 contracts/error handling, and OAuth hardening.
+- **Firecrawl v2 discovery**: the live client uses the `firecrawl` v2 SDK (`Firecrawl.search` /
+  `Firecrawl.scrape`) or the `/v2` REST fallback, never legacy v1 endpoints. HTTP 410 raises
+  `DiscoveryEndpointRetiredError` without retry and is surfaced in run history and the job
+  step summary; malformed or failed responses raise instead of returning empty discovery.
 - **Two-run mock pipeline**: in an isolated output directory, run 1 produced 3 tailored
   PDF + DOCX resume pairs, 3 application guides, an HTML/PDF report, a Resume Evolution
   report, and 14 mock Drive uploads; run 2 skipped the 3 delivered jobs, generated no
