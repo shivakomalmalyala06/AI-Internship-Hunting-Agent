@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 4,
-  "updated_at": "2026-12-18T16:27:37.161108Z",
+  "revision": 5,
+  "updated_at": "2026-12-18T16:28:28.682856Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -15,7 +15,7 @@
       "employer_url": "https://in.jooble.org/jobs-java-internship/Bangalore",
       "apply_url": "https://in.jooble.org/jobs-java-internship/Bangalore",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "VERIFIED_OPEN",
+      "processing_status": "RECOMMENDED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-18T14:47:45.885300Z",
       "last_seen_at": "2026-12-18T16:27:31.966164Z",
@@ -23,7 +23,7 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-18T16:27:36.886087Z",
+      "updated_at": "2026-12-18T16:28:28.308870Z",
       "last_report_id": "",
       "report_count": 0,
       "seen_count": 2,
