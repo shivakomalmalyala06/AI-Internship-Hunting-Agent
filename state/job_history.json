@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 11,
-  "updated_at": "2026-12-21T08:09:37.768252Z",
+  "revision": 12,
+  "updated_at": "2026-12-21T08:09:39.699099Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -419,7 +419,7 @@
       "employer_url": "https://www.google.com/goto?gsessionid=MAgQcoC4hR4kIM82vzpsNG3DWuORkj5RflNA7Dn8joMC2OerIRt3XQ&url=CAESaQHEIkXXJNGa63by7IUoQhoQ_2hjTrvTpP8K5nWNyCK_CTqFAu6WDHewBjQkX8PTIaSSQlo4nR0R0Fs28vOge0TePFwUBolOSVyi0MG85WM_jHTXqZFlXJ_nC0aCTuEb08A2_9kjSmuO6w",
       "apply_url": "https://www.google.com/goto?gsessionid=MAgQcoC4hR4kIM82vzpsNG3DWuORkj5RflNA7Dn8joMC2OerIRt3XQ&url=CAESaQHEIkXXJNGa63by7IUoQhoQ_2hjTrvTpP8K5nWNyCK_CTqFAu6WDHewBjQkX8PTIaSSQlo4nR0R0Fs28vOge0TePFwUBolOSVyi0MG85WM_jHTXqZFlXJ_nC0aCTuEb08A2_9kjSmuO6w",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "RECOMMENDED",
+      "processing_status": "GENERATED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-21T08:08:43.024389Z",
       "last_seen_at": "2026-12-21T08:08:43.024389Z",
@@ -427,14 +427,16 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-21T08:09:37.388169Z",
-      "last_report_id": "",
+      "updated_at": "2026-12-21T08:09:39.319118Z",
+      "last_report_id": "run_20261221T080839Z_a7e47309",
       "report_count": 0,
       "seen_count": 1,
       "discovered_run_ids": [
         "run_20261221T080839Z_a7e47309"
       ],
-      "report_run_ids": [],
+      "report_run_ids": [
+        "run_20261221T080839Z_a7e47309"
+      ],
       "resume_pdf_url": "",
       "resume_docx_url": "",
       "drive_folder_url": "",
