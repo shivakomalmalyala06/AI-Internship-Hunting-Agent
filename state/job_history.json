@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 10,
-  "updated_at": "2026-12-21T08:09:10.062022Z",
+  "revision": 11,
+  "updated_at": "2026-12-21T08:09:37.768252Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -419,7 +419,7 @@
       "employer_url": "https://www.google.com/goto?gsessionid=MAgQcoC4hR4kIM82vzpsNG3DWuORkj5RflNA7Dn8joMC2OerIRt3XQ&url=CAESaQHEIkXXJNGa63by7IUoQhoQ_2hjTrvTpP8K5nWNyCK_CTqFAu6WDHewBjQkX8PTIaSSQlo4nR0R0Fs28vOge0TePFwUBolOSVyi0MG85WM_jHTXqZFlXJ_nC0aCTuEb08A2_9kjSmuO6w",
       "apply_url": "https://www.google.com/goto?gsessionid=MAgQcoC4hR4kIM82vzpsNG3DWuORkj5RflNA7Dn8joMC2OerIRt3XQ&url=CAESaQHEIkXXJNGa63by7IUoQhoQ_2hjTrvTpP8K5nWNyCK_CTqFAu6WDHewBjQkX8PTIaSSQlo4nR0R0Fs28vOge0TePFwUBolOSVyi0MG85WM_jHTXqZFlXJ_nC0aCTuEb08A2_9kjSmuO6w",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "VERIFIED_OPEN",
+      "processing_status": "RECOMMENDED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-21T08:08:43.024389Z",
       "last_seen_at": "2026-12-21T08:08:43.024389Z",
@@ -427,7 +427,7 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-21T08:09:09.670147Z",
+      "updated_at": "2026-12-21T08:09:37.388169Z",
       "last_report_id": "",
       "report_count": 0,
       "seen_count": 1,
