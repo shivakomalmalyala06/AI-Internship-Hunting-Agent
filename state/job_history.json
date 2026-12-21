@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 13,
-  "updated_at": "2026-12-21T08:10:01.673281Z",
+  "revision": 14,
+  "updated_at": "2026-12-21T08:10:03.438080Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -733,6 +733,20 @@
     }
   ],
   "runs": [
+    {
+      "run_id": "run_20261221T080839Z_a7e47309",
+      "started_at": "2026-12-21T08:08:39.085864Z",
+      "completed_at": "2026-12-21T08:09:40.958861Z",
+      "discovered_count": 10,
+      "verified_count": 10,
+      "recommended_count": 1,
+      "reported_count": 1,
+      "history_skipped_count": 0,
+      "quota_status": "ok",
+      "delivery_status": "success",
+      "errors": [],
+      "error_categories": []
+    },
     {
       "run_id": "run_20261218T162730Z_1daaa29d",
       "started_at": "2026-12-18T16:27:30.730520Z",
