@@ -395,18 +395,25 @@ class MockDriveClient:
         return f"https://drive.google.com/drive/folders/{folder_id}"
 
 
-def build_drive_client(settings: Any) -> DriveClient | None:
-    """Return a Drive client for the current mode, or None when delivery is off."""
+def build_drive_client(
+    settings: Any,
+    *,
+    credentials: Any | None = None,
+) -> DriveClient | None:
+    """Return a Drive client for the current mode, or None when delivery is off.
+
+    In live mode with delivery enabled, unusable Google credentials raise
+    :class:`GoogleCredentialError` so the caller can report the exact safe cause
+    instead of misclassifying the channel as unconfigured.
+    """
     if not getattr(settings, "delivery_enabled", True):
         return None
     if getattr(settings, "mock_mode", True):
         return MockDriveClient(
             root_folder=str(getattr(settings, "google_drive_root_folder", "Internship-Agent"))
         )
-    try:
+    if credentials is None:
         credentials = load_google_credentials(settings, [DRIVE_FILE_SCOPE])
-    except GoogleCredentialError:
-        return None
     get_terms = getattr(settings, "get_redaction_terms", None)
     redaction_terms = tuple(get_terms()) if callable(get_terms) else ()
     return GoogleDriveClient(

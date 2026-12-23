@@ -152,7 +152,10 @@ agent logic.
      fields and `drive.file` + `gmail.send` scopes, `GMAIL_RECIPIENT_EMAIL` and
      `GMAIL_SENDER_EMAIL` when delivery is enabled), optional retry/retention variable
      ranges, `GITHUB_TOKEN`/`GITHUB_REPOSITORY`, and a durable `github`/`auto` history
-     backend are present. It prints only check names/status, never values.
+     backend are present. It also constructs credentials through the shared loader
+     (refreshing only when the access token is missing or expired) so revoked or
+     unrefreshable tokens fail before quota is spent. It prints only check names/status
+     and fixed safe error text, never values or raw provider payloads.
   4. `python -m app.main --validate-config`: existing configuration validation + redacted
      summary, after secrets are passed only to the steps that need them.
   5. `python -m app.main --show-job-history` with the workflow-forced GitHub backend:
@@ -196,10 +199,11 @@ agent logic.
 
 Phase 10 validates the assembled system without contacting live services:
 
-- **Automated suite**: `python -m pytest -q` -> 212 passed, covering the end-to-end runner,
+- **Automated suite**: `python -m pytest -q` -> 228 passed, covering the end-to-end runner,
   mocked Drive/Gmail delivery, partial-retry recovery, history merge/retention, redaction,
-  preflight, workflow parsing, Firecrawl v2 contracts/error handling, OAuth hardening, and
-  Gemini structured-output schema compatibility/error handling.
+  preflight, workflow parsing, Firecrawl v2 contracts/error handling, OAuth hardening and
+  delivery configuration error classification, and Gemini structured-output schema
+  compatibility/error handling.
 - **Gemini structured output**: the live client sends a sanitized Gemini-compatible JSON
   Schema via `response_json_schema` (SDK and REST), never `additional_properties`; permanent
   HTTP 400 schema errors are surfaced without retries, transient 429/5xx/transport errors

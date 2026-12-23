@@ -2,7 +2,7 @@
 
 A modular, cloud-ready Python agent that discovers software-development internships, verifies listings against official employer sources, evaluates eligibility and fit against a verified candidate profile, generates ATS-friendly PDF and DOCX resumes, prepares manual application guides, tracks skill gaps via Resume Evolution, and delivers reports through Gmail and Google Drive.
 
-> **Current Implementation Status**: **Phase 10 Complete** (end-to-end validation: 212 passing tests, two-run mock pipeline, CLI failure-path checks, workflow/security audit, and UTF-8 BOM input hardening). Production GitHub Actions deployment is configured for Monday/Wednesday/Friday at 02:00 UTC plus manual `workflow_dispatch`, with durable GitHub-hosted history and sanitized run diagnostics. Phases 0–9 remain complete. Maintenance fixes cover Firecrawl v2 discovery and Gemini structured-output schema compatibility.
+> **Current Implementation Status**: **Phase 10 Complete** (end-to-end validation: 228 passing tests, two-run mock pipeline, CLI failure-path checks, workflow/security audit, and UTF-8 BOM input hardening). Production GitHub Actions deployment is configured for Monday/Wednesday/Friday at 02:00 UTC plus manual `workflow_dispatch`, with durable GitHub-hosted history and sanitized run diagnostics. Phases 0–9 remain complete. Maintenance fixes cover Firecrawl v2 discovery, Gemini structured-output schema compatibility, and Google Drive/Gmail OAuth credential validation and delivery error reporting.
 >
 > **Safety & Automation Boundary**: Never auto-applies to internships, never sends recruiter messages, and never invents candidate facts. Resume Evolution never edits resumes/profiles and never advances learning progress without explicit user confirmation.
 
@@ -109,7 +109,7 @@ Run the test suite:
 python -m pytest -v
 ```
 
-Phase 10 end-to-end validation (offline, no live Google/GitHub calls): `python -m pytest -q` reports **212 passed**. A two-run mock pipeline in an isolated output directory generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report, with 0 validation failures and 0 errors; the second run skipped all 3 delivered jobs, generated no resumes, and made 0 Gemini calls. CLI checks cover `--validate-config`, `--show-job-history`, `--build-identity`, `--resume-file`, and `--learning-progress-file` (exit codes 0/2/3/4). No test contacts Gmail, Drive, Gemini, Firecrawl, or GitHub. Live discovery uses the Firecrawl v2 SDK/API (`firecrawl>=4.63,<5.0`) with a `/v2` REST fallback; the retired v1 `FirecrawlApp`/`scrape_url` integration has been removed, and HTTP 410 failures are reported without retrying. Live Gemini structured output uses a sanitized Gemini-compatible JSON Schema via `response_json_schema` (both SDK and REST); permanent HTTP 400 schema failures are surfaced as `intelligence_schema_error` without retries, while transient 429/5xx/transport errors use bounded exponential-backoff retries and malformed/empty responses fail loudly instead of producing fake analysis.
+Phase 10 end-to-end validation (offline, no live Google/GitHub calls): `python -m pytest -q` reports **228 passed**. A two-run mock pipeline in an isolated output directory generated 3 PDF + 3 DOCX resumes, 3 application guides, an HTML/PDF report, and a Resume Evolution report, with 0 validation failures and 0 errors; the second run skipped all 3 delivered jobs, generated no resumes, and made 0 Gemini calls. CLI checks cover `--validate-config`, `--show-job-history`, `--build-identity`, `--resume-file`, and `--learning-progress-file` (exit codes 0/2/3/4). No test contacts Gmail, Drive, Gemini, Firecrawl, or GitHub. Live discovery uses the Firecrawl v2 SDK/API (`firecrawl>=4.63,<5.0`) with a `/v2` REST fallback; the retired v1 `FirecrawlApp`/`scrape_url` integration has been removed, and HTTP 410 failures are reported without retrying. Live Gemini structured output uses a sanitized Gemini-compatible JSON Schema via `response_json_schema` (both SDK and REST); permanent HTTP 400 schema failures are surfaced as `intelligence_schema_error` without retries, while transient 429/5xx/transport errors use bounded exponential-backoff retries and malformed/empty responses fail loudly instead of producing fake analysis.
 
 Record user-confirmed learning progress for Resume Evolution (a JSON list of `LearningProgress` updates; each item needs `user_confirmed_at`, and `Implemented`/`Demonstrated` also need evidence):
 
@@ -185,8 +185,15 @@ capped exponential backoff while re-checking the target by name for idempotency.
 `GITHUB_TOKEN` is provided
 automatically by Actions for history writes; the Phase 9 workflow grants
 `permissions: contents: write` (or set `GITHUB_HISTORY_BRANCH` to an unprotected
-branch). In live mode, enabled delivery with missing credentials is recorded as a
-`delivery_config_error` instead of silently disappearing.
+branch). In live mode, enabled delivery with missing or unusable credentials is
+recorded as `delivery_config_error` with the exact safe reason and the affected
+channel is marked failed instead of silently disappearing. The shared Google
+credential loader reuses a still-valid access token without refreshing it, refreshes
+only when the token is expired or missing, and classifies malformed, revoked,
+expired, and unrefreshable credentials without exposing tokens, client secrets,
+email addresses, or raw Google provider responses. Idempotent Drive updates and
+partial-delivery history keep retries from creating duplicate Drive files or
+duplicate report emails.
 
 ---
 
@@ -213,7 +220,7 @@ to a paid service or runs `pip install --upgrade`.
 
 1. Checks out the private repository with `persist-credentials: false` and a shallow fetch. Third-party actions are pinned to full commit SHAs (version comments alongside).
 2. Sets up Python 3.11 with pip caching and installs the bounded dependencies in `requirements.txt` (`python -m pip install --no-input -r requirements.txt`).
-3. Runs `python -m app.deployment.preflight` to verify required secrets, OAuth token shape/scopes, required sender and optional retry/retention variables, and GitHub repository/history configuration **without printing any values**.
+3. Runs `python -m app.deployment.preflight` to verify required secrets, OAuth token shape/scopes and runtime usability (reusing a valid access token without refresh, or refreshing an expired/missing token), required sender and optional retry/retention variables, and GitHub repository/history configuration **without printing any values or raw provider responses**.
 4. Runs `python -m app.main --validate-config` to validate application settings and print a redacted summary.
 5. Runs `python -m app.main --show-job-history` to prove the GitHub Contents history backend is readable before spending any AI/discovery quota.
 6. Runs `python -m app.main` (the existing agent entry point). It captures the exit code, writes it to `AGENT_EXIT_CODE`, and re-exits with that code so failures remain failures.

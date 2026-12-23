@@ -11,9 +11,15 @@ import json
 import os
 import re
 import sys
-from typing import Any, Mapping, TextIO
+from typing import Any, Callable, Mapping, Sequence, TextIO
 
-from app.storage.google_auth import DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE
+from app.storage.google_auth import (
+    DRIVE_FILE_SCOPE,
+    GMAIL_SEND_SCOPE,
+    GoogleCredentialError,
+    load_google_credentials_from_raw,
+    validate_authorized_user_token_json,
+)
 from app.utils.validation import is_valid_email_address
 
 _REPOSITORY_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
@@ -36,61 +42,34 @@ def _parse_bool(value: Any, default: bool) -> bool | None:
 
 
 def _check_google_token(raw_token: str) -> tuple[list[str], list[str]]:
-    """Validate the OAuth token structure without ever echoing its contents."""
+    """Validate OAuth token structure using the shared value-free validator."""
     errors: list[str] = []
     warnings: list[str] = []
-
-    if not raw_token:
-        return ["GOOGLE_OAUTH_TOKEN_JSON is not configured."], warnings
-
     try:
-        info = json.loads(raw_token)
-    except json.JSONDecodeError:
-        return [
-            "GOOGLE_OAUTH_TOKEN_JSON is not valid JSON (value not shown)."
-        ], warnings
-
-    if not isinstance(info, dict):
-        return [
-            "GOOGLE_OAUTH_TOKEN_JSON must contain a JSON object (value not shown)."
-        ], warnings
-
-    missing_fields = [
-        field
-        for field in ("client_id", "client_secret", "refresh_token")
-        if not str(info.get(field, "") or "").strip()
-    ]
-    if missing_fields:
-        errors.append(
-            "GOOGLE_OAUTH_TOKEN_JSON is missing required authorised-user fields: "
-            + ", ".join(missing_fields)
-            + "."
+        validate_authorized_user_token_json(
+            raw_token, (DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE)
         )
-
-    scopes = info.get("scopes")
-    if isinstance(scopes, list):
-        granted = {str(scope) for scope in scopes}
-        missing_scopes = [
-            scope
-            for scope in (DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE)
-            if scope not in granted
-        ]
-        if missing_scopes:
-            errors.append(
-                "GOOGLE_OAUTH_TOKEN_JSON is missing required OAuth scopes: "
-                + ", ".join(missing_scopes)
-                + "."
-            )
-    else:
-        errors.append(
-            "GOOGLE_OAUTH_TOKEN_JSON is missing the 'scopes' field; re-authorise locally."
-        )
-
+    except GoogleCredentialError as exc:
+        errors.append(str(exc))
     return errors, warnings
 
 
-def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return a safe, structured preflight report for a deployment run."""
+def _default_credential_loader(raw_token: str, scopes: Sequence[str]) -> Any:
+    return load_google_credentials_from_raw(raw_token, scopes)
+
+
+def run_preflight(
+    environ: Mapping[str, str] | None = None,
+    *,
+    credential_loader: Callable[[str, Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """Return a safe, structured preflight report for a deployment run.
+
+    When all delivery configuration is structurally valid, credentials are
+    constructed/refreshed through the shared loader so expired, revoked, or
+    otherwise unusable tokens fail before any AI/discovery quota is spent.
+    Tests inject ``credential_loader`` to keep verification offline.
+    """
     env = os.environ if environ is None else environ
     errors: list[str] = []
     warnings: list[str] = []
@@ -126,6 +105,7 @@ def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
         checks["delivery_enabled"] = "true" if delivery_enabled else "false"
 
     if delivery_enabled:
+        delivery_errors_before = len(errors)
         raw_google_token = _text(env, "GOOGLE_OAUTH_TOKEN_JSON")
         token_errors, token_warnings = _check_google_token(raw_google_token)
         errors.extend(token_errors)
@@ -169,6 +149,24 @@ def run_preflight(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
             )
         else:
             checks["gmail_sender"] = "configured"
+
+        if (
+            raw_google_token
+            and not token_errors
+            and len(errors) == delivery_errors_before
+        ):
+            loader = credential_loader or _default_credential_loader
+            try:
+                loader(raw_google_token, (DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE))
+            except GoogleCredentialError as exc:
+                errors.append(str(exc))
+                checks["google_oauth_token"] = "unusable"
+            except Exception:
+                errors.append(
+                    "GOOGLE_OAUTH_TOKEN_JSON could not be validated safely "
+                    "(value not shown)."
+                )
+                checks["google_oauth_token"] = "unusable"
     else:
         checks["google_oauth_token"] = "delivery_disabled"
         checks["gmail_recipient"] = "delivery_disabled"
@@ -238,9 +236,11 @@ def main(
     environ: Mapping[str, str] | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
+    *,
+    credential_loader: Callable[[str, Sequence[str]], Any] | None = None,
 ) -> int:
     """CLI entry point; exits non-zero with a value-free error report on failure."""
-    report = run_preflight(environ)
+    report = run_preflight(environ, credential_loader=credential_loader)
     rendered = json.dumps(report, indent=2)
     if report["status"] == "ok":
         print(rendered, file=out or sys.stdout)

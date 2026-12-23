@@ -36,6 +36,8 @@ from app.database.models import (
     JobVerification,
     VerificationStatus,
 )
+from app.discovery.mock_firecrawl import MockFirecrawlClient
+from app.intelligence.mock_gemini import MockGeminiClient
 from app.main import main
 from app.notifications.gmail_client import (
     GmailClient,
@@ -46,6 +48,11 @@ from app.notifications.gmail_client import (
 )
 from app.storage.delivery import _finalize_channel
 from app.storage.drive_client import DriveError, MockDriveClient
+from app.storage.google_auth import (
+    DRIVE_FILE_SCOPE,
+    GMAIL_SEND_SCOPE,
+    GoogleCredentialError,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_JOBS = PROJECT_ROOT / "data" / "sample_jobs" / "sample_jobs.json"
@@ -719,6 +726,343 @@ def test_build_email_client_missing_sender_fails_safely_at_send(
     )
     assert result.status == DeliveryStatus.FAILED
     assert "GMAIL_SENDER_EMAIL" in result.error
+
+
+def test_build_drive_client_propagates_safe_credential_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import app.storage.drive_client as drive_module
+
+    sentinel = "TOKEN-SENTINEL-1234567890"
+    error_text = (
+        "Google OAuth token refresh failed: the refresh token is expired, "
+        "revoked, or invalid (invalid_grant); re-authorise locally and verify "
+        "connectivity."
+    )
+
+    def _failing_loader(_settings: Any, _scopes: Any) -> Any:
+        raise GoogleCredentialError(
+            error_text,
+            reason="refresh_token_expired_or_revoked",
+        )
+
+    monkeypatch.setattr(drive_module, "load_google_credentials", _failing_loader)
+    settings = SimpleNamespace(
+        delivery_enabled=True,
+        mock_mode=False,
+        google_oauth_token_json=sentinel,
+    )
+    with pytest.raises(GoogleCredentialError) as excinfo:
+        drive_module.build_drive_client(settings)
+    assert excinfo.value.reason == "refresh_token_expired_or_revoked"
+    assert error_text in str(excinfo.value)
+    assert sentinel not in str(excinfo.value)
+
+
+def test_build_email_client_propagates_configuration_errors_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import app.notifications.gmail_client as gmail_module
+
+    sentinel = "TOKEN-SENTINEL-1234567890"
+
+    def _failing_loader(_settings: Any, _scopes: Any) -> Any:
+        raise GoogleCredentialError(
+            "Google OAuth token refresh failed: the refresh token is expired, "
+            "revoked, or invalid (invalid_grant); re-authorise locally and verify "
+            "connectivity.",
+            reason="refresh_token_expired_or_revoked",
+        )
+
+    monkeypatch.setattr(gmail_module, "load_google_credentials", _failing_loader)
+    base = {
+        "delivery_enabled": True,
+        "mock_mode": False,
+        "gmail_recipient_email": "recipient@example.com",
+        "gmail_sender_email": "owner@example.com",
+        "gmail_max_retries": 3,
+        "google_oauth_token_json": sentinel,
+    }
+    with pytest.raises(GoogleCredentialError) as excinfo:
+        build_email_client(SimpleNamespace(**base))
+    assert excinfo.value.reason == "refresh_token_expired_or_revoked"
+    assert sentinel not in str(excinfo.value)
+
+    missing_recipient = dict(base, gmail_recipient_email="")
+    with pytest.raises(GmailError, match="GMAIL_RECIPIENT_EMAIL is not configured"):
+        build_email_client(SimpleNamespace(**missing_recipient))
+
+    invalid_recipient = dict(base, gmail_recipient_email="not-an-email")
+    with pytest.raises(GmailError, match="GMAIL_RECIPIENT_EMAIL is not a valid"):
+        build_email_client(SimpleNamespace(**invalid_recipient))
+
+    invalid_sender = dict(base, gmail_sender_email="not-an-email")
+    with pytest.raises(GmailError, match="valid address"):
+        build_email_client(SimpleNamespace(**invalid_sender))
+
+
+def _live_settings(tmp_path: Path, **overrides: str):
+    environ = {
+        "MOCK_MODE": "false",
+        "GEMINI_API_KEY": "gemini-test-key-1234567890",
+        "FIRECRAWL_API_KEY": "fc-test-key-1234567890",
+        "GENERATED_OUTPUT_DIR": str(tmp_path / "generated"),
+        "JOB_HISTORY_BACKEND": "local",
+        "JOB_HISTORY_PATH": str(tmp_path / "history.json"),
+        "GOOGLE_OAUTH_TOKEN_JSON": "placeholder-token-json",
+        "GMAIL_RECIPIENT_EMAIL": "owner@example.com",
+        "GMAIL_SENDER_EMAIL": "owner@example.com",
+    }
+    environ.update(overrides)
+    return load_settings(env_file=tmp_path / "missing.env", environ=environ)
+
+
+def test_runner_surfaces_exact_google_credential_error_and_fails_delivery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agent.runner as runner_module
+
+    error_text = (
+        "Google OAuth token refresh failed: the refresh token is expired, "
+        "revoked, or invalid (invalid_grant); re-authorise locally and verify "
+        "connectivity."
+    )
+    scopes_seen: list[tuple[str, ...]] = []
+
+    def _failing_loader(_settings: Any, scopes: Any) -> Any:
+        scopes_seen.append(tuple(scopes))
+        raise GoogleCredentialError(
+            error_text,
+            reason="refresh_token_expired_or_revoked",
+        )
+
+    monkeypatch.setattr(runner_module, "load_google_credentials", _failing_loader)
+    settings = _live_settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    record = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+    )
+
+    assert scopes_seen == [(DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE)]
+    assert record.delivery_status == "failed"
+    assert record.counts["delivery_failures"] == 2
+    config_errors = [
+        error for error in record.errors if error["category"] == "delivery_config_error"
+    ]
+    assert len(config_errors) == 2
+    assert all(error_text in error["message"] for error in config_errors)
+    assert all("no usable OAuth token was configured" not in error["message"] for error in record.errors)
+    assert all(
+        "GMAIL_RECIPIENT_EMAIL was configured" not in error["message"]
+        for error in record.errors
+    )
+    history = JobHistoryService(repo).load()
+    assert JobProcessingStatus.REPORTED not in {
+        item.processing_status for item in history.records
+    }
+    assert any(
+        item.processing_status == JobProcessingStatus.GENERATED
+        for item in history.records
+    )
+
+
+def test_runner_marks_partial_when_gmail_config_invalid_and_drive_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agent.runner as runner_module
+
+    scopes_seen: list[tuple[str, ...]] = []
+
+    def _fake_loader(_settings: Any, scopes: Any) -> Any:
+        scopes_seen.append(tuple(scopes))
+        return object()
+
+    monkeypatch.setattr(runner_module, "load_google_credentials", _fake_loader)
+    settings = _live_settings(tmp_path, GMAIL_RECIPIENT_EMAIL="")
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    drive = MockDriveClient()
+    record = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+        drive_client=drive,
+    )
+
+    assert scopes_seen == [(GMAIL_SEND_SCOPE,)]
+    assert record.delivery_status == "partial"
+    assert record.counts["delivery_failures"] == 1
+    assert len(drive.uploaded) > 0
+    config_errors = [
+        error for error in record.errors if error["category"] == "delivery_config_error"
+    ]
+    assert any(
+        "GMAIL_RECIPIENT_EMAIL is not configured" in error["message"]
+        for error in config_errors
+    )
+    assert all("no usable OAuth token" not in error["message"] for error in record.errors)
+    history = JobHistoryService(repo).load()
+    generated = [
+        item
+        for item in history.records
+        if item.processing_status == JobProcessingStatus.GENERATED
+    ]
+    assert generated
+    assert all(item.drive_delivered_at for item in generated)
+    assert all(item.gmail_delivered_at is None for item in generated)
+
+
+def test_runner_loads_google_credentials_once_and_shares_for_both_channels(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agent.runner as runner_module
+
+    credentials = object()
+    scopes_seen: list[tuple[str, ...]] = []
+    builders: dict[str, Any] = {}
+
+    def _fake_loader(_settings: Any, scopes: Any) -> Any:
+        scopes_seen.append(tuple(scopes))
+        return credentials
+
+    def _fake_drive_builder(settings: Any, *, credentials: Any = None):
+        builders["drive"] = credentials
+        return MockDriveClient(root_folder=settings.google_drive_root_folder)
+
+    def _fake_email_builder(settings: Any, *, credentials: Any = None):
+        builders["email"] = credentials
+        return MockEmailClient()
+
+    monkeypatch.setattr(runner_module, "load_google_credentials", _fake_loader)
+    monkeypatch.setattr(runner_module, "build_drive_client", _fake_drive_builder)
+    monkeypatch.setattr(runner_module, "build_email_client", _fake_email_builder)
+    settings = _live_settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    record = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+    )
+
+    assert record.delivery_status == "success"
+    assert scopes_seen == [(DRIVE_FILE_SCOPE, GMAIL_SEND_SCOPE)]
+    assert builders == {"drive": credentials, "email": credentials}
+
+
+def test_runner_unexpected_delivery_config_error_is_safely_classified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agent.runner as runner_module
+
+    sentinel = "RAW-PROVIDER-SECRET-1234567890"
+
+    def _exploding_loader(_settings: Any, _scopes: Any) -> Any:
+        raise RuntimeError(f"unexpected provider payload {sentinel}")
+
+    monkeypatch.setattr(runner_module, "load_google_credentials", _exploding_loader)
+    settings = _live_settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+    record = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+    )
+
+    assert record.delivery_status == "failed"
+    config_errors = [
+        error for error in record.errors if error["category"] == "delivery_config_error"
+    ]
+    assert len(config_errors) == 2
+    assert all(
+        "could not be loaded safely" in error["message"] for error in config_errors
+    )
+    rendered = json.dumps(record.model_dump(mode="json"))
+    assert sentinel not in rendered
+
+
+def test_runner_retry_after_drive_config_error_and_gmail_success_skips_duplicate_email(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agent.runner as runner_module
+
+    credentials = object()
+    state = {"fail_drive": True}
+    mail = MockEmailClient()
+
+    def _fake_loader(_settings: Any, _scopes: Any) -> Any:
+        return credentials
+
+    def _fake_drive_builder(
+        settings: Any, *, credentials: Any = None
+    ) -> MockDriveClient:
+        if state["fail_drive"]:
+            raise GoogleCredentialError(
+                "Google OAuth token refresh failed: the refresh token is expired, "
+                "revoked, or invalid (invalid_grant); re-authorise locally and verify "
+                "connectivity.",
+                reason="refresh_token_expired_or_revoked",
+            )
+        return MockDriveClient(root_folder=settings.google_drive_root_folder)
+
+    def _fake_email_builder(settings: Any, *, credentials: Any = None) -> MockEmailClient:
+        return mail
+
+    monkeypatch.setattr(runner_module, "load_google_credentials", _fake_loader)
+    monkeypatch.setattr(runner_module, "build_drive_client", _fake_drive_builder)
+    monkeypatch.setattr(runner_module, "build_email_client", _fake_email_builder)
+    settings = _live_settings(tmp_path)
+    repo = JobHistoryRepository(LocalJsonHistoryBackend(tmp_path / "history.json"))
+
+    first = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+    )
+    assert first.delivery_status == "partial"
+    assert len(mail.sent) == 1
+    first_history = JobHistoryService(repo).load()
+    generated = [
+        item
+        for item in first_history.records
+        if item.processing_status == JobProcessingStatus.GENERATED
+    ]
+    assert generated
+    assert all(item.drive_delivered_at is None for item in generated)
+    assert all(item.gmail_delivered_at is not None for item in generated)
+
+    state["fail_drive"] = False
+    second = run_agent(
+        settings,
+        discovery_client=MockFirecrawlClient(sample_jobs_path=SAMPLE_JOBS),
+        llm_client=MockGeminiClient(),
+        history_repository=repo,
+    )
+    assert second.delivery_status == "success"
+    assert len(mail.sent) == 1
+    retried = JobHistoryService(repo).load()
+    reported = [
+        item
+        for item in retried.records
+        if item.processing_status == JobProcessingStatus.REPORTED
+    ]
+    assert len(reported) == 3
+    assert all(item.drive_delivered_at for item in reported)
+    assert all(item.gmail_delivered_at for item in reported)
 
 
 class SingleResumeFailureDrive(MockDriveClient):

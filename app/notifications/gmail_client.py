@@ -385,24 +385,34 @@ class MockEmailClient:
         )
 
 
-def build_email_client(settings: Any) -> EmailClient | None:
-    """Return a Gmail client for the current mode, or None when delivery is off."""
+def build_email_client(
+    settings: Any,
+    *,
+    credentials: Any | None = None,
+) -> EmailClient | None:
+    """Return a Gmail client for the current mode, or None when delivery is off.
+
+    In live mode with delivery enabled, missing recipient or unusable Google
+    credentials raise a safe error so the caller can report the exact cause.
+    A blank ``GMAIL_SENDER_EMAIL`` remains a safe send-time configuration error,
+    preserving existing delivery isolation behavior.
+    """
     if not getattr(settings, "delivery_enabled", True):
         return None
     if getattr(settings, "mock_mode", True):
         return MockEmailClient()
     recipient = str(getattr(settings, "gmail_recipient_email", "") or "").strip()
     if not recipient:
-        return None
+        raise GmailError("GMAIL_RECIPIENT_EMAIL is not configured.")
+    if not is_valid_email_address(recipient):
+        raise GmailError("GMAIL_RECIPIENT_EMAIL is not a valid email address.")
     sender = str(getattr(settings, "gmail_sender_email", "") or "").strip()
     if sender and not is_valid_email_address(sender):
-        return None
-    try:
+        raise GmailError("Configured Gmail sender email is not a valid address.")
+    if credentials is None:
         credentials = load_google_credentials(settings, [GMAIL_SEND_SCOPE])
-        return GmailClient(
-            credentials=credentials,
-            max_retries=int(getattr(settings, "gmail_max_retries", 3)),
-            sender_email=sender,
-        )
-    except (GoogleCredentialError, GmailError):
-        return None
+    return GmailClient(
+        credentials=credentials,
+        max_retries=int(getattr(settings, "gmail_max_retries", 3)),
+        sender_email=sender,
+    )

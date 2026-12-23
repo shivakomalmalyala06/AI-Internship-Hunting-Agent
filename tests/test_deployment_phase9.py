@@ -31,6 +31,7 @@ from app.database.models import (
 )
 from app.deployment import diagnostics, preflight
 from app.main import main as cli_main
+from app.storage.google_auth import GoogleCredentialError
 from app.utils.logging import redact_text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +83,12 @@ def _live_environment(**overrides: str) -> dict[str, str]:
     }
     env.update(overrides)
     return env
+
+
+def _offline_credential_loader(raw_token: str, scopes: Any) -> Any:
+    assert raw_token
+    assert tuple(scopes) == (DRIVE_SCOPE, GMAIL_SCOPE)
+    return object()
 
 
 def _load_workflow() -> tuple[str, dict[str, Any]]:
@@ -303,7 +310,7 @@ def test_requirements_and_install_command_are_safe_and_pyyaml_available() -> Non
 
 def test_preflight_accepts_valid_live_environment_without_printing_secrets() -> None:
     env = _live_environment()
-    report = preflight.run_preflight(env)
+    report = preflight.run_preflight(env, credential_loader=_offline_credential_loader)
     assert report["status"] == "ok"
     assert report["errors"] == []
     assert report["checks"]["live_mode"] == "ok"
@@ -313,7 +320,12 @@ def test_preflight_accepts_valid_live_environment_without_printing_secrets() -> 
     assert report["checks"]["github_repository"] == "ok"
 
     out, err = io.StringIO(), io.StringIO()
-    assert preflight.main(env, out=out, err=err) == 0
+    assert preflight.main(
+        env,
+        out=out,
+        err=err,
+        credential_loader=_offline_credential_loader,
+    ) == 0
     rendered = out.getvalue() + err.getvalue()
     assert json.loads(out.getvalue())["status"] == "ok"
     _assert_no_sentinels(rendered)
@@ -392,7 +404,15 @@ def test_preflight_rejects_invalid_configuration_without_leaking_values(
 ) -> None:
     env = _live_environment(**overrides)
     out, err = io.StringIO(), io.StringIO()
-    assert preflight.main(env, out=out, err=err) == 2
+    assert (
+        preflight.main(
+            env,
+            out=out,
+            err=err,
+            credential_loader=_offline_credential_loader,
+        )
+        == 2
+    )
 
     report = json.loads(err.getvalue())
     assert report["status"] == "preflight_error"
@@ -402,6 +422,72 @@ def test_preflight_rejects_invalid_configuration_without_leaking_values(
     assert "not-json-SENTINEL" not in rendered
     assert "not-an-email-SENTINEL" not in rendered
     assert "cid-SENTINEL" not in rendered
+
+
+def test_preflight_rejects_unusable_google_credentials_without_leaking_secrets() -> None:
+    env = _live_environment()
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def _failing_loader(raw_token: str, scopes: Any) -> Any:
+        calls.append((raw_token, tuple(scopes)))
+        raise GoogleCredentialError(
+            "Google OAuth token refresh failed: the refresh token is expired, "
+            "revoked, or invalid (invalid_grant); re-authorise locally and verify "
+            "connectivity.",
+            reason="refresh_token_expired_or_revoked",
+        )
+
+    out, err = io.StringIO(), io.StringIO()
+    assert (
+        preflight.main(
+            env,
+            out=out,
+            err=err,
+            credential_loader=_failing_loader,
+        )
+        == 2
+    )
+    report = json.loads(err.getvalue())
+    assert report["status"] == "preflight_error"
+    assert report["checks"]["google_oauth_token"] == "unusable"
+    assert any(
+        "refresh failed" in message and "expired, revoked, or invalid" in message
+        for message in report["errors"]
+    )
+    assert calls == [(env["GOOGLE_OAUTH_TOKEN_JSON"], (DRIVE_SCOPE, GMAIL_SCOPE))]
+    rendered = out.getvalue() + err.getvalue()
+    _assert_no_sentinels(rendered)
+    assert "raw-provider-response-SENTINEL" not in rendered
+
+
+def test_preflight_skips_runtime_credential_check_when_other_delivery_config_invalid() -> None:
+    env = _live_environment(GMAIL_SENDER_EMAIL="")
+    calls: list[Any] = []
+
+    def _loader(raw_token: str, scopes: Any) -> Any:
+        calls.append((raw_token, scopes))
+        return object()
+
+    report = preflight.run_preflight(env, credential_loader=_loader)
+    assert report["status"] == "preflight_error"
+    assert report["checks"]["gmail_sender"] == "missing"
+    assert calls == []
+
+
+def test_workflow_injects_delivery_contract_into_preflight_and_agent() -> None:
+    _raw, workflow = _load_workflow()
+    steps = _steps_by_name(workflow)
+    preflight_env = steps["Validate deployment secrets and variables"]["env"]
+    agent_env = steps["Run internship agent"]["env"]
+    expected = {
+        "DELIVERY_ENABLED": "${{ vars.DELIVERY_ENABLED }}",
+        "GOOGLE_OAUTH_TOKEN_JSON": "${{ secrets.GOOGLE_OAUTH_TOKEN_JSON }}",
+        "GMAIL_RECIPIENT_EMAIL": "${{ secrets.GMAIL_RECIPIENT_EMAIL }}",
+        "GMAIL_SENDER_EMAIL": "${{ vars.GMAIL_SENDER_EMAIL }}",
+    }
+    for key, value in expected.items():
+        assert preflight_env[key] == value
+        assert agent_env[key] == value
 
 
 def test_live_config_validation_cli_masks_secrets_without_network(

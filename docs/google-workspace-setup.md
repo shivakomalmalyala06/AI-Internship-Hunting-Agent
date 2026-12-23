@@ -162,7 +162,8 @@ the existing file instead of creating duplicates. Common Drive transient failure
 (HTTP 429/5xx and timeouts) are retried with capped exponential backoff; retries
 re-check the folder/file by name so a retry cannot create duplicate files or folders.
 Permanent errors fail fast without retrying. Each artifact is uploaded independently;
-one failure is recorded but does not block the email or other files.
+one failure is recorded but does not block the email or other files. After a partial
+delivery retry, jobs whose report email was already sent are not emailed again.
 
 The CSV tracker contains employer/role/URLs only — no candidate contact details.
 
@@ -230,8 +231,14 @@ The workflow lives at `.github/workflows/internship-agent.yml`.
 - **Preflight**: `python -m app.deployment.preflight` checks that required secrets
   exist, that `GOOGLE_OAUTH_TOKEN_JSON` is a JSON object with `client_id`,
   `client_secret`, `refresh_token`, and the `drive.file` + `gmail.send` scopes, and
-  that `GITHUB_TOKEN`/`GITHUB_REPOSITORY`/history configuration are present. It prints
-  only check statuses, never secret values.
+  that `GITHUB_TOKEN`/`GITHUB_REPOSITORY`/history configuration are present. It then
+  constructs credentials through the same loader used by delivery: a still-valid
+  access token is reused without a refresh request, while an expired or missing
+  access token is refreshed once. Expired, revoked, malformed, or unrefreshable
+  credentials fail preflight with a fixed, value-free classification (for example
+  `invalid_grant`, `invalid_client`, or network unavailable) before AI/discovery
+  quota is spent. It prints only check statuses and safe error text, never secret
+  values or raw provider responses.
 - **Before spending quota**: `--validate-config` validates settings and
   `--show-job-history` proves GitHub history read access. Then `python -m app.main`
   runs with `MOCK_MODE=false` and `APP_ENV=production`.
@@ -272,17 +279,21 @@ The workflow lives at `.github/workflows/internship-agent.yml`.
 - **OAuth token expired/revoked or 401/invalid_grant**: regenerate locally with
   `scripts/google_oauth_setup.py` and replace the secret. External OAuth apps in
   *Testing* may expire refresh tokens after 7 days; publish the app or re-authorise
-  weekly.
+  weekly. Preflight now validates token usability, and live delivery surfaces the
+  exact safe reason per channel as `delivery_config_error` instead of reporting a
+  generic "not configured" error or silently skipping the channel.
 - **Preflight says token is missing fields/scopes**: use a fresh token from the helper;
   the preflight expects authorised-user fields and both `drive.file` and `gmail.send`.
   If you intentionally run without delivery, set the `DELIVERY_ENABLED` variable to
   `false` instead of storing an incomplete token.
 - **Delivery skipped / `delivery_config_error`**: verify `DELIVERY_ENABLED` is not
-  `false`, both delivery secrets are set, and the OAuth token still works. Total
-  delivery failure leaves jobs `GENERATED` (retryable) and fails the workflow; partial
-  delivery records `delivery_failures`, retains artifacts, and also exits non-zero.
-  The preflight prevents a healthy-looking run from silently skipping delivery when
-  secrets are missing.
+  `false`, both delivery secrets are set, and the OAuth token still works. A configured
+  channel with invalid or unusable credentials is marked `failed` (not `skipped`) and
+  reports the exact safe configuration reason. Total delivery failure leaves jobs
+  `GENERATED` (retryable) and fails the workflow; partial delivery records
+  `delivery_failures`, retains artifacts, and also exits non-zero. The preflight
+  prevents a healthy-looking run from silently skipping delivery when secrets are
+  missing or credentials cannot be used.
 - **`--show-job-history` fails / `history_write_error` with HTTP 403**: ensure the
   workflow grants `contents: write`, the repository is private, and branch protection
   allows GitHub Actions to commit `state/job_history.json` (or use

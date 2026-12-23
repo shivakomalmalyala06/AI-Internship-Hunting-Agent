@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,6 +45,7 @@ def _install_fake_google(
     monkeypatch: pytest.MonkeyPatch,
     *,
     expired: bool = False,
+    expiry: Any = None,
     refresh_error: Exception | None = None,
     construction_error: Exception | None = None,
 ) -> dict[str, Any]:
@@ -56,6 +58,8 @@ def _install_fake_google(
 
     class FakeCredentials:
         def __init__(self) -> None:
+            self.token = "access-token"
+            self.expiry = expiry
             self.expired = expired
             self.refresh_token = "refresh-token"
 
@@ -186,6 +190,80 @@ def test_expired_token_refreshes_successfully(
     assert credentials is not None
     assert state["refreshes"] == 1
     assert state["request_created"] == 1
+
+
+def test_valid_access_token_does_not_refresh_even_within_stale_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
+    state = _install_fake_google(
+        monkeypatch,
+        expired=True,
+        expiry=expiry,
+    )
+    credentials = load_google_credentials(_settings(json.dumps(_token_info())))
+    assert credentials is not None
+    # The access token expiry is still in the future, so no refresh is needed
+    # despite google-auth's early "stale" threshold.
+    assert state["refreshes"] == 0
+    assert state["request_created"] == 0
+
+
+def test_expired_access_token_expiry_triggers_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expiry = datetime.now(timezone.utc) - timedelta(seconds=1)
+    state = _install_fake_google(
+        monkeypatch,
+        expired=False,
+        expiry=expiry,
+    )
+    credentials = load_google_credentials(_settings(json.dumps(_token_info())))
+    assert credentials is not None
+    assert state["refreshes"] == 1
+    assert state["request_created"] == 1
+
+
+@pytest.mark.parametrize(
+    ("refresh_error", "expected_reason", "expected_fragment"),
+    [
+        (
+            RuntimeError(f"invalid_grant raw-provider-payload {SENTINEL}"),
+            "refresh_token_expired_or_revoked",
+            "expired, revoked, or invalid",
+        ),
+        (
+            RuntimeError(f"invalid_client raw-provider-payload {SENTINEL}"),
+            "oauth_client_rejected",
+            "OAuth client credentials were rejected",
+        ),
+        (
+            ConnectionError(f"network down {SENTINEL}"),
+            "network_unavailable",
+            "network is unavailable",
+        ),
+        (
+            RuntimeError(f"unexpected raw-provider-payload {SENTINEL}"),
+            "refresh_failed",
+            "could not be refreshed",
+        ),
+    ],
+)
+def test_refresh_failures_are_safely_classified_without_provider_payloads(
+    refresh_error: Exception,
+    expected_reason: str,
+    expected_fragment: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_google(monkeypatch, expired=True, refresh_error=refresh_error)
+    with pytest.raises(GoogleCredentialError) as excinfo:
+        load_google_credentials(_settings(json.dumps(_token_info())))
+    message = str(excinfo.value)
+    assert excinfo.value.reason == expected_reason
+    assert expected_fragment in message
+    assert "raw-provider-payload" not in message
+    assert SENTINEL not in message
+    assert "RefreshError" not in message
 
 
 @pytest.mark.parametrize(

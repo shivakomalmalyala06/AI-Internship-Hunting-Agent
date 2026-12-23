@@ -164,6 +164,8 @@ def _deliver_drive(
     entries: Sequence[ReportEntry],
     evolution_artifacts: EvolutionArtifacts | None,
     history: JobHistory | None,
+    *,
+    config_error: str = "",
 ) -> tuple[DeliveryChannelResult, dict[str, str], dict[str, dict[str, str]], str]:
     result = DeliveryChannelResult(channel="google_drive")
     report_links: dict[str, str] = {}
@@ -171,6 +173,12 @@ def _deliver_drive(
     drive_folder_url = ""
 
     if drive_client is None:
+        if config_error:
+            result.failed += 1
+            result.status = DeliveryStatus.FAILED
+            result.error_category = "delivery_config_error"
+            result.message = config_error
+            return result, report_links, resume_links, drive_folder_url
         result.status = DeliveryStatus.SKIPPED
         result.message = "Google Drive delivery is disabled or credentials are not configured."
         return result, report_links, resume_links, drive_folder_url
@@ -404,9 +412,16 @@ def _deliver_email(
     report_links: dict[str, str],
     drive_folder_url: str,
     skip_email: bool = False,
+    config_error: str = "",
 ) -> DeliveryChannelResult:
     result = DeliveryChannelResult(channel="gmail")
     if email_client is None:
+        if config_error:
+            result.failed += 1
+            result.status = DeliveryStatus.FAILED
+            result.error_category = "delivery_config_error"
+            result.message = config_error
+            return result
         result.status = DeliveryStatus.SKIPPED
         result.message = "Gmail delivery is disabled or credentials are not configured."
         return result
@@ -504,19 +519,33 @@ def summarize_delivery_status(result: DeliveryResult) -> str:
     return "not_attempted"
 
 
-def delivery_failure_messages(result: DeliveryResult) -> list[str]:
-    """Collect safe failure strings for durable history/run errors."""
-    messages: list[str] = []
+def delivery_failure_details(result: DeliveryResult) -> list[tuple[str, str]]:
+    """Collect safe (category, message) failure entries for run errors/history."""
+    details: list[tuple[str, str]] = []
     for channel in (result.drive, result.gmail):
         if channel.status in {DeliveryStatus.FAILED, DeliveryStatus.PARTIAL}:
+            category = (
+                "delivery_config_error"
+                if channel.error_category == "delivery_config_error"
+                else "delivery_error"
+            )
             if channel.message:
-                messages.append(f"{channel.channel}: {channel.message}")
+                details.append((category, f"{channel.channel}: {channel.message}"))
             for file_result in channel.files:
                 if file_result.status == DeliveryStatus.FAILED and file_result.error:
-                    messages.append(
-                        f"{channel.channel}/{file_result.remote_name}: {file_result.error}"
+                    details.append(
+                        (
+                            category,
+                            f"{channel.channel}/{file_result.remote_name}: "
+                            f"{file_result.error}",
+                        )
                     )
-    return messages
+    return details
+
+
+def delivery_failure_messages(result: DeliveryResult) -> list[str]:
+    """Collect safe failure strings for durable history/run errors."""
+    return [message for _category, message in delivery_failure_details(result)]
 
 
 def deliver_run_artifacts(
@@ -532,6 +561,8 @@ def deliver_run_artifacts(
     evolution_summary: str = "",
     history: JobHistory | None = None,
     skip_email: bool = False,
+    drive_config_error: str = "",
+    gmail_config_error: str = "",
 ) -> DeliveryResult:
     """Upload reports/resumes to Drive and email the report, isolating failures."""
     drive_result, report_links, resume_links, drive_folder_url = _deliver_drive(
@@ -541,6 +572,7 @@ def deliver_run_artifacts(
         entries,
         evolution_artifacts,
         history,
+        config_error=drive_config_error,
     )
     gmail_result = _deliver_email(
         settings,
@@ -554,6 +586,7 @@ def deliver_run_artifacts(
         report_links=report_links,
         drive_folder_url=drive_folder_url,
         skip_email=skip_email,
+        config_error=gmail_config_error,
     )
     notes: list[str] = []
     if drive_result.status in {DeliveryStatus.FAILED, DeliveryStatus.PARTIAL}:

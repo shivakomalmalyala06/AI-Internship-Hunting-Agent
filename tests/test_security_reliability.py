@@ -860,13 +860,16 @@ def test_diagnostics_redacts_candidate_name_email_and_configured_secret() -> Non
 
 
 def test_preflight_validates_new_retry_and_retention_settings() -> None:
+    def _offline_loader(_raw_token: str, _scopes: object) -> object:
+        return object()
+
     env = _live_environment(
         GMAIL_SENDER_EMAIL="alerts@example.com",
         GMAIL_MAX_RETRIES="4",
         GOOGLE_DRIVE_MAX_RETRIES="2",
         JOB_HISTORY_RETENTION_DAYS="0",
     )
-    report = preflight.run_preflight(env)
+    report = preflight.run_preflight(env, credential_loader=_offline_loader)
     assert report["status"] == "ok"
     assert report["checks"]["gmail_sender"] == "configured"
     assert report["checks"]["gmail_max_retries"] == "4"
@@ -884,7 +887,7 @@ def test_preflight_validates_new_retry_and_retention_settings() -> None:
         ("JOB_HISTORY_RETENTION_DAYS", "oops-SENTINEL"),
     ):
         bad_env = _live_environment(**{key: value})
-        report = preflight.run_preflight(bad_env)
+        report = preflight.run_preflight(bad_env, credential_loader=_offline_loader)
         assert report["status"] == "preflight_error"
         assert report["checks"][key.lower()] == "invalid"
         assert any(key in message for message in report["errors"])

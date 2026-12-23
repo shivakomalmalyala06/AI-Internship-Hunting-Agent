@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from app.application.guide import build_application_guide, write_application_guide_markdown
 from app.config.settings import Settings
@@ -54,7 +55,7 @@ from app.intelligence.gemini_client import GeminiClient
 from app.intelligence.mock_gemini import MockGeminiClient
 from app.matching.filters import filter_jobs
 from app.matching.scorer import rank_matches, score_job_match
-from app.notifications.gmail_client import EmailClient, build_email_client
+from app.notifications.gmail_client import EmailClient, GmailError, build_email_client
 from app.reports.report_builder import generate_report_artifacts
 from app.resume.generator import generate_resume_pair
 from app.resume.profile_store import (
@@ -67,10 +68,18 @@ from app.resume.strategy import build_resume_plan
 from app.resume.validator import validate_generated_resume_pair
 from app.storage.delivery import (
     deliver_run_artifacts,
+    delivery_failure_details,
     delivery_failure_messages,
     summarize_delivery_status,
 )
 from app.storage.drive_client import DriveClient, build_drive_client
+from app.storage.google_auth import (
+    DEFAULT_GOOGLE_SCOPES,
+    DRIVE_FILE_SCOPE,
+    GMAIL_SEND_SCOPE,
+    GoogleCredentialError,
+    load_google_credentials,
+)
 from app.utils.logging import (
     get_logger,
     log_stage,
@@ -99,6 +108,100 @@ def load_active_candidate_profile(
 def build_job_fingerprint(company: str, title: str, location: str) -> str:
     """Create a deterministic normalized fingerprint for deduplication."""
     return compute_job_fingerprint(company=company, title=title, location=location)
+
+
+def _build_delivery_clients(
+    settings: Settings,
+    drive_client: DriveClient | None,
+    email_client: EmailClient | None,
+) -> tuple[DriveClient | None, EmailClient | None, str, str]:
+    """Resolve delivery clients and collect exact, safe configuration errors.
+
+    In live mode, credentials are loaded once and shared by the clients built
+    for this run.  A still-valid access token is reused without refresh; only an
+    expired or missing access token triggers a refresh.
+    """
+    active_drive = drive_client
+    active_email = email_client
+    drive_config_error = ""
+    email_config_error = ""
+
+    if settings.mock_mode or not settings.delivery_enabled:
+        if active_drive is None:
+            try:
+                active_drive = build_drive_client(settings)
+            except GoogleCredentialError as exc:
+                drive_config_error = str(exc)
+            except Exception:
+                drive_config_error = (
+                    "Google Drive delivery client could not be configured safely."
+                )
+        if active_email is None:
+            try:
+                active_email = build_email_client(settings)
+            except (GoogleCredentialError, GmailError) as exc:
+                email_config_error = str(exc)
+            except Exception:
+                email_config_error = (
+                    "Gmail delivery client could not be configured safely."
+                )
+        return active_drive, active_email, drive_config_error, email_config_error
+
+    need_drive = active_drive is None
+    need_email = active_email is None
+    shared_credentials: Any | None = None
+    credential_error = ""
+    if need_drive or need_email:
+        if need_drive and need_email:
+            scopes = DEFAULT_GOOGLE_SCOPES
+        elif need_drive:
+            scopes = (DRIVE_FILE_SCOPE,)
+        else:
+            scopes = (GMAIL_SEND_SCOPE,)
+        try:
+            shared_credentials = load_google_credentials(settings, scopes)
+        except GoogleCredentialError as exc:
+            credential_error = str(exc)
+        except Exception:
+            credential_error = (
+                "Google OAuth credentials could not be loaded safely."
+            )
+
+    if need_drive:
+        if credential_error:
+            drive_config_error = credential_error
+        else:
+            try:
+                active_drive = build_drive_client(
+                    settings, credentials=shared_credentials
+                )
+            except GoogleCredentialError as exc:
+                drive_config_error = str(exc)
+            except Exception:
+                drive_config_error = (
+                    "Google Drive delivery client could not be configured safely."
+                )
+            if active_drive is None and not drive_config_error:
+                drive_config_error = "Google Drive delivery is not configured."
+
+    if need_email:
+        if credential_error:
+            email_config_error = credential_error
+        else:
+            try:
+                active_email = build_email_client(
+                    settings, credentials=shared_credentials
+                )
+            except (GoogleCredentialError, GmailError) as exc:
+                email_config_error = str(exc)
+            except Exception:
+                email_config_error = (
+                    "Gmail delivery client could not be configured safely."
+                )
+            if active_email is None and not email_config_error:
+                email_config_error = "Gmail delivery is not configured."
+
+    return active_drive, active_email, drive_config_error, email_config_error
 
 
 def run_agent(
@@ -616,28 +719,12 @@ def run_agent(
 
     # Phase 8: Upload artifacts to Drive and email the report. Delivery failures
     # are recorded but never delete local artifacts or break the report.
-    active_drive = drive_client if drive_client is not None else build_drive_client(settings)
-    active_email = email_client if email_client is not None else build_email_client(settings)
-    if not settings.mock_mode and settings.delivery_enabled:
-        if active_drive is None:
-            ctx.record_error(
-                stage="delivery",
-                category="delivery_config_error",
-                message=(
-                    "Google Drive delivery is enabled but no usable OAuth token was "
-                    "configured; set GOOGLE_OAUTH_TOKEN_JSON or DELIVERY_ENABLED=false."
-                ),
-            )
-        if active_email is None:
-            ctx.record_error(
-                stage="delivery",
-                category="delivery_config_error",
-                message=(
-                    "Gmail delivery is enabled but no usable OAuth token, "
-                    "GMAIL_RECIPIENT_EMAIL, or GMAIL_SENDER_EMAIL was configured; "
-                    "set them or DELIVERY_ENABLED=false."
-                ),
-            )
+    (
+        active_drive,
+        active_email,
+        drive_config_error,
+        gmail_config_error,
+    ) = _build_delivery_clients(settings, drive_client, email_client)
     # Do not resend a report email when every entry in this run was already
     # delivered by Gmail in an earlier partial-delivery attempt.
     previous_gmail_delivered = False
@@ -661,12 +748,14 @@ def run_agent(
             evolution_summary=evolution_summary,
             history=history,
             skip_email=previous_gmail_delivered,
+            drive_config_error=drive_config_error,
+            gmail_config_error=gmail_config_error,
         )
         ctx.drive_upload_count = delivery.drive.succeeded
         ctx.delivery_failure_count = delivery.drive.failed + delivery.gmail.failed
-        for message in delivery_failure_messages(delivery):
+        for category, message in delivery_failure_details(delivery):
             ctx.record_error(
-                stage="delivery", category="delivery_error", message=message
+                stage="delivery", category=category, message=message
             )
         log_stage(
             logger,
