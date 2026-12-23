@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 18,
-  "updated_at": "2026-12-23T08:05:10.457429Z",
+  "revision": 19,
+  "updated_at": "2026-12-23T08:05:12.328376Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -911,6 +911,25 @@
     }
   ],
   "runs": [
+    {
+      "run_id": "run_20261223T080427Z_9f933c65",
+      "started_at": "2026-12-23T08:04:27.069400Z",
+      "completed_at": "2026-12-23T08:05:11.732643Z",
+      "discovered_count": 6,
+      "verified_count": 4,
+      "recommended_count": 1,
+      "reported_count": 1,
+      "history_skipped_count": 0,
+      "quota_status": "ok",
+      "delivery_status": "skipped",
+      "errors": [
+        "delivery_config_error: Google Drive delivery is enabled but no usable OAuth token was configured; set GOOGLE_OAUTH_TOKEN_JSON or DELIVERY_ENABLED=false.",
+        "delivery_config_error: Gmail delivery is enabled but no usable OAuth token, GMAIL_RECIPIENT_EMAIL, or GMAIL_SENDER_EMAIL was configured; set them or DELIVERY_ENABLED=false."
+      ],
+      "error_categories": [
+        "delivery_config_error"
+      ]
+    },
     {
       "run_id": "run_20261221T080839Z_a7e47309",
       "started_at": "2026-12-21T08:08:39.085864Z",
