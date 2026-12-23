@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 22,
-  "updated_at": "2026-12-23T11:45:43.995634Z",
+  "revision": 23,
+  "updated_at": "2026-12-23T11:45:45.655901Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -745,7 +745,7 @@
       "employer_url": "https://www.instagram.com/reel/DdZDrMhIfbP",
       "apply_url": "https://www.instagram.com/reel/DdZDrMhIfbP",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "RECOMMENDED",
+      "processing_status": "GENERATED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
       "last_seen_at": "2026-12-23T11:45:23.463534Z",
@@ -753,8 +753,8 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T11:45:43.750081Z",
-      "last_report_id": "run_20261223T080427Z_9f933c65",
+      "updated_at": "2026-12-23T11:45:45.387875Z",
+      "last_report_id": "run_20261223T114522Z_f1faabf2",
       "report_count": 0,
       "seen_count": 2,
       "discovered_run_ids": [
@@ -762,7 +762,8 @@
         "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "resume_pdf_url": "",
       "resume_docx_url": "",
