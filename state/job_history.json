@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 19,
-  "updated_at": "2026-12-23T08:05:12.328376Z",
+  "revision": 20,
+  "updated_at": "2026-12-23T11:45:23.677638Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -387,18 +387,19 @@
       "processing_status": "VERIFIED_OPEN",
       "application_status": "NEW",
       "first_seen_at": "2026-12-21T08:08:43.024389Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:37.123114Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:04:56.670280Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "",
       "report_count": 0,
-      "seen_count": 2,
+      "seen_count": 3,
       "discovered_run_ids": [
         "run_20261221T080839Z_a7e47309",
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
@@ -747,17 +748,18 @@
       "processing_status": "GENERATED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:45.165700Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:05:10.191667Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "run_20261223T080427Z_9f933c65",
       "report_count": 0,
-      "seen_count": 1,
+      "seen_count": 2,
       "discovered_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [
         "run_20261223T080427Z_9f933c65"
@@ -784,17 +786,18 @@
       "processing_status": "VERIFIED_OPEN",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:48.766820Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:04:56.670280Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "",
       "report_count": 0,
-      "seen_count": 1,
+      "seen_count": 2,
       "discovered_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
@@ -819,17 +822,18 @@
       "processing_status": "CLOSED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:52.093252Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:04:56.670280Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "",
       "report_count": 0,
-      "seen_count": 1,
+      "seen_count": 2,
       "discovered_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
@@ -854,17 +858,18 @@
       "processing_status": "UNVERIFIED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:54.729685Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:04:56.670280Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "",
       "report_count": 0,
-      "seen_count": 1,
+      "seen_count": 2,
       "discovered_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
@@ -889,17 +894,18 @@
       "processing_status": "VERIFIED_OPEN",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T08:04:35.550745Z",
+      "last_seen_at": "2026-12-23T11:45:23.463534Z",
       "last_verified_at": "2026-12-23T08:04:54.945446Z",
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T08:04:56.670280Z",
+      "updated_at": "2026-12-23T11:45:23.463534Z",
       "last_report_id": "",
       "report_count": 0,
-      "seen_count": 1,
+      "seen_count": 2,
       "discovered_run_ids": [
-        "run_20261223T080427Z_9f933c65"
+        "run_20261223T080427Z_9f933c65",
+        "run_20261223T114522Z_f1faabf2"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
