@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 26,
-  "updated_at": "2026-12-23T12:27:44.753233Z",
+  "revision": 27,
+  "updated_at": "2026-12-23T12:27:54.781245Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -746,7 +746,7 @@
       "employer_url": "https://www.instagram.com/reel/DdZDrMhIfbP",
       "apply_url": "https://www.instagram.com/reel/DdZDrMhIfbP",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "VERIFIED_OPEN",
+      "processing_status": "RECOMMENDED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
       "last_seen_at": "2026-12-23T12:27:27.264035Z",
@@ -754,7 +754,7 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-23T12:27:44.564841Z",
+      "updated_at": "2026-12-23T12:27:54.593184Z",
       "last_report_id": "run_20261223T114522Z_f1faabf2",
       "report_count": 0,
       "seen_count": 3,
