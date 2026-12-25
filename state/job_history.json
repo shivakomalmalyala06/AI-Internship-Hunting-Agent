@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 30,
-  "updated_at": "2026-12-23T12:28:12.360648Z",
+  "revision": 31,
+  "updated_at": "2026-12-25T08:22:47.293205Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -736,7 +736,7 @@
     },
     {
       "fingerprint": "26e84ea5d17c6ec4",
-      "job_id": "job_2_26e84ea5",
+      "job_id": "job_1_26e84ea5",
       "company": "Unknown",
       "title": "Java Developer Intern 🎓 Elig: B.Tech ...",
       "location": "Unknown",
@@ -749,19 +749,20 @@
       "processing_status": "REPORTED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
-      "last_seen_at": "2026-12-23T12:27:27.264035Z",
+      "last_seen_at": "2026-12-25T08:22:47.055833Z",
       "last_verified_at": "2026-12-23T12:27:31.110152Z",
       "last_reported_at": "2026-12-23T12:28:10.342459Z",
       "drive_delivered_at": "2026-12-23T12:28:10.342459Z",
       "gmail_delivered_at": "2026-12-23T12:28:10.342459Z",
-      "updated_at": "2026-12-23T12:28:10.342459Z",
+      "updated_at": "2026-12-25T08:22:47.055833Z",
       "last_report_id": "run_20261223T122726Z_b81fed50",
       "report_count": 1,
-      "seen_count": 3,
+      "seen_count": 4,
       "discovered_run_ids": [
         "run_20261223T080427Z_9f933c65",
         "run_20261223T114522Z_f1faabf2",
-        "run_20261223T122726Z_b81fed50"
+        "run_20261223T122726Z_b81fed50",
+        "run_20261225T082242Z_cc3dbea3"
       ],
       "report_run_ids": [
         "run_20261223T080427Z_9f933c65",
@@ -921,6 +922,41 @@
         "run_20261223T080427Z_9f933c65",
         "run_20261223T114522Z_f1faabf2",
         "run_20261223T122726Z_b81fed50"
+      ],
+      "report_run_ids": [],
+      "resume_pdf_url": "",
+      "resume_docx_url": "",
+      "drive_folder_url": "",
+      "report_links": [],
+      "delivery_failures": [],
+      "notes": ""
+    },
+    {
+      "fingerprint": "b83addb27dd4a89e",
+      "job_id": "job_2_b83addb2",
+      "company": "Unknown",
+      "title": "Java Developer Intern (Java, SQL, Spring Boot, Git) | Remote",
+      "location": "Unknown",
+      "work_mode": "Unknown",
+      "canonical_url": "https://www.jobspri.com/jobs/java-developer-intern-java-sql-spring-boot-git-remote-crossing-infotech",
+      "source_url": "https://www.jobspri.com/jobs/java-developer-intern-java-sql-spring-boot-git-remote-crossing-infotech",
+      "employer_url": "https://www.jobspri.com/jobs/java-developer-intern-java-sql-spring-boot-git-remote-crossing-infotech",
+      "apply_url": "https://www.jobspri.com/jobs/java-developer-intern-java-sql-spring-boot-git-remote-crossing-infotech",
+      "verification_status": "UNVERIFIED",
+      "processing_status": "DISCOVERED",
+      "application_status": "NEW",
+      "first_seen_at": "2026-12-25T08:22:47.055833Z",
+      "last_seen_at": "2026-12-25T08:22:47.055833Z",
+      "last_verified_at": null,
+      "last_reported_at": null,
+      "drive_delivered_at": null,
+      "gmail_delivered_at": null,
+      "updated_at": "2026-12-25T08:22:47.055833Z",
+      "last_report_id": "",
+      "report_count": 0,
+      "seen_count": 1,
+      "discovered_run_ids": [
+        "run_20261225T082242Z_cc3dbea3"
       ],
       "report_run_ids": [],
       "resume_pdf_url": "",
