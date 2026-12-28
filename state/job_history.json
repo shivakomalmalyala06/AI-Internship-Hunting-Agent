@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 36,
-  "updated_at": "2026-12-28T09:04:58.750152Z",
+  "revision": 37,
+  "updated_at": "2026-12-28T09:05:00.431614Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -797,7 +797,7 @@
       "employer_url": "https://www.naukri.com/java-developer-intern-internships",
       "apply_url": "https://www.naukri.com/java-developer-intern-internships",
       "verification_status": "VERIFIED_OPEN",
-      "processing_status": "RECOMMENDED",
+      "processing_status": "GENERATED",
       "application_status": "NEW",
       "first_seen_at": "2026-12-23T08:04:35.550745Z",
       "last_seen_at": "2026-12-28T09:04:01.175284Z",
@@ -805,8 +805,8 @@
       "last_reported_at": null,
       "drive_delivered_at": null,
       "gmail_delivered_at": null,
-      "updated_at": "2026-12-28T09:04:58.571030Z",
-      "last_report_id": "",
+      "updated_at": "2026-12-28T09:05:00.248064Z",
+      "last_report_id": "run_20261228T090356Z_0c8aa8c3",
       "report_count": 0,
       "seen_count": 4,
       "discovered_run_ids": [
@@ -815,7 +815,9 @@
         "run_20261223T122726Z_b81fed50",
         "run_20261228T090356Z_0c8aa8c3"
       ],
-      "report_run_ids": [],
+      "report_run_ids": [
+        "run_20261228T090356Z_0c8aa8c3"
+      ],
       "resume_pdf_url": "",
       "resume_docx_url": "",
       "drive_folder_url": "",
