@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": 40,
-  "updated_at": "2026-12-30T08:50:31.586130Z",
+  "revision": 41,
+  "updated_at": "2026-12-30T08:51:11.435484Z",
   "records": [
     {
       "fingerprint": "bd105aaefe301306",
@@ -1541,6 +1541,24 @@
     }
   ],
   "runs": [
+    {
+      "run_id": "run_20261230T085030Z_b96f9f7a",
+      "started_at": "2026-12-30T08:50:30.294512Z",
+      "completed_at": "2026-12-30T08:51:01.431826Z",
+      "discovered_count": 10,
+      "verified_count": 0,
+      "recommended_count": 0,
+      "reported_count": 0,
+      "history_skipped_count": 0,
+      "quota_status": "ok",
+      "delivery_status": "success",
+      "errors": [
+        "discovery_error: Firecrawl request to /scrape failed (HTTP 500): Internal Server Error: Failed to scrape. The URL failed to load in the browser with error code \"ERR_INVALID_RESPONSE\". The website returned an error or could not be loaded properly. Please verify the URL is correct and the website is accessible. - No additional error details provided."
+      ],
+      "error_categories": [
+        "discovery_error"
+      ]
+    },
     {
       "run_id": "run_20261228T090356Z_0c8aa8c3",
       "started_at": "2026-12-28T09:03:56.990288Z",
